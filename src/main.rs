@@ -17,15 +17,17 @@ use crate::{
     archive::{LinkArchive, LinkArchiveMemberVariant},
     bofapi::ApiSymbols,
     cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgVariant},
+    context::{FileBuffer, LinkContext, LinkerArena},
     directives::{LinkerDirective, parse_linker_directives},
     graph::LinkGraph,
-    linker::{CoffPath, FileBuffer, LinkContext, LinkerArena, LinkerTargetArch, check_errored},
+    linker::{CoffPath, LinkerTargetArch, check_errored},
 };
 
 mod archive;
 mod bofapi;
 mod cli;
 mod coff;
+mod context;
 mod directives;
 mod graph;
 mod linker;
