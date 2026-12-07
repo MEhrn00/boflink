@@ -2,7 +2,7 @@
 members = ["crates/*", "xtask"]
 
 [workspace.dependencies]
-windows = "0.62.2"
+windows = "0.101.0"
 
 [package]
 name = "boflink"
