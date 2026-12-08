@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, HashSet, LinkedList, hash_map},
     fmt::Write,
     hash::{DefaultHasher, Hasher},
-    path::Path,
     sync::LazyLock,
 };
 
@@ -19,6 +18,7 @@ use object::{
 use crate::{
     coff::{ImportFile, ImportName},
     context::display_machine,
+    file_path::FilePath,
     graph::{
         edge::{WeakDefaultEdgeWeight, WeakDefaultSearch},
         node::{ImageScn, P2Align, SymbolName, SymbolNodeType},
@@ -38,7 +38,7 @@ use super::{
 pub type LinkGraphArena = bumpalo::Bump;
 
 pub(super) static ROOT_COFF: LazyLock<CoffNode> =
-    LazyLock::new(|| CoffNode::new(Path::new("<root>"), None));
+    LazyLock::new(|| CoffNode::new(FilePath::new("<rooot>")));
 
 /// The link graph.
 pub struct LinkGraph<'arena, 'data> {
@@ -83,8 +83,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     /// Adds a COFF to the graph.
     pub fn add_coff<C: CoffHeader>(
         &mut self,
-        file_path: &'data Path,
-        member_path: Option<&'data Path>,
+        path: FilePath<'data>,
         coff: &CoffFile<'data, &'data [u8], C>,
     ) -> anyhow::Result<()> {
         let machine = coff.coff_header().machine();
@@ -96,7 +95,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
             );
         }
 
-        let coff_node = CoffNode::new(file_path, member_path);
+        let coff_node = CoffNode::new(path);
 
         if self.coff_nodes.contains(&coff_node) {
             return Ok(());
@@ -721,7 +720,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 w,
                 "{pad}{section_idx} [ label=\"{{ {name} | {coff_name} | {{ Size: {size:#x}\\l | Align: {align}\\l | Checksum: {checksum:#x}\\l }} | {{ {flags} }} }}\" shape=record ]",
                 name = section.name(),
-                coff_name = section.coff().short_name(),
+                coff_name = section.coff().path().display().file_names(),
                 size = section.data().len(),
                 align = section.alignment(),
                 checksum = section.checksum(),

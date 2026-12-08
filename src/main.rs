@@ -23,8 +23,9 @@ use crate::{
     cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgVariant},
     context::{FileBuffer, LinkContext, LinkerArena, display_machine},
     directives::{LinkerDirective, parse_linker_directives},
+    file_path::FilePath,
     graph::LinkGraph,
-    linker::{CoffPath, check_errored},
+    linker::check_errored,
 };
 
 mod archive;
@@ -33,6 +34,7 @@ mod cli;
 mod coff;
 mod context;
 mod directives;
+mod file_path;
 mod graph;
 mod linker;
 mod logging;
@@ -231,10 +233,8 @@ fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow:
                 let coff: CoffFile = CoffFile::parse(buffer.data.as_slice())
                     .with_context(|| format!("cannot parse {}", buffer.path.display()))?;
 
-                if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(CoffPath {
-                    file_path: buffer.path.as_path(),
-                    member_path: None,
-                }) {
+                let file_path = FilePath::new(buffer.path.as_path());
+                if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
                     ctx.spec_graph.add_coff(&coff);
                     coff_entry.insert(coff);
                 }
@@ -276,10 +276,8 @@ fn read_archive_members<'a>(
     for member in archive.coff_members() {
         let (member_path, coff) = member?;
 
-        if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(CoffPath {
-            file_path: path,
-            member_path: Some(member_path),
-        }) {
+        let file_path = FilePath::new(path).with_member(member_path.as_os_str().as_encoded_bytes());
+        if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
             ctx.spec_graph.add_coff(&coff);
             coff_entry.insert(coff);
         }
@@ -320,13 +318,9 @@ fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
             else {
                 return;
             };
-            ctx.input_coffs.insert(
-                CoffPath {
-                    file_path: archive_path,
-                    member_path: Some(member_path),
-                },
-                coff_member,
-            );
+            let file_path = FilePath::new(*archive_path)
+                .with_member(member_path.as_os_str().as_encoded_bytes());
+            ctx.input_coffs.insert(file_path, coff_member);
             return;
         }
     }
@@ -438,11 +432,11 @@ fn add_coff_inputs<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>)
 fn add_coff_file<'a>(
     ctx: &mut LinkContext<'a>,
     graph: &mut LinkGraph<'a, 'a>,
-    path: CoffPath<'a>,
+    path: FilePath<'a>,
     coff: CoffFile<'a>,
 ) -> anyhow::Result<()> {
     let drecvtes = parse_linker_directives(&ctx.arena.bump, &coff)
-        .with_context(|| format!("cannot parse {}", path))?;
+        .with_context(|| format!("cannot parse {}", path.display()))?;
     for directive in drecvtes {
         let LinkerDirective::Defaultlib(defaultlib) = directive else {
             continue;
@@ -452,17 +446,18 @@ fn add_coff_file<'a>(
             continue;
         }
         let buffer = find_library(&ctx.arena.files, &ctx.options.library_path, &defaultlib)
-            .with_context(|| format!("{path}: unable to find library {defaultlib}"))?;
+            .with_context(|| format!("{}: unable to find library {defaultlib}", path.display()))?;
         ctx.opened_library_names.insert(defaultlib.to_string());
         if ctx.lazy_archives.contains_key(buffer.path.as_path()) {
             continue;
         }
-        let archive = LinkArchive::parse(buffer.data.as_slice())
-            .with_context(|| format!("{path}: cannot parse {}", buffer.path.display()))?;
+        let archive = LinkArchive::parse(buffer.data.as_slice()).with_context(|| {
+            format!("{}: cannot parse {}", path.display(), buffer.path.display())
+        })?;
         ctx.lazy_archives.insert(buffer.path.as_path(), archive);
     }
 
-    graph.add_coff(path.file_path, path.member_path, &coff)
+    graph.add_coff(path, &coff)
 }
 
 fn resolve_symbols<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>) {
@@ -534,10 +529,8 @@ fn resolve_symbol_from<'a>(
             add_coff_file(
                 ctx,
                 graph,
-                CoffPath {
-                    file_path: library_path,
-                    member_path: Some(member_path),
-                },
+                FilePath::new(*library_path)
+                    .with_member(member_path.as_os_str().as_encoded_bytes()),
                 coff,
             )?;
         }

@@ -10,8 +10,8 @@ use object::{coff::CoffFile, pe};
 use typed_arena::Arena;
 
 use crate::{
-    archive::LinkArchive, bofapi::ApiSymbols, cli::CliOptions, graph::SpecLinkGraph,
-    linker::CoffPath,
+    archive::LinkArchive, bofapi::ApiSymbols, cli::CliOptions, file_path::FilePath,
+    graph::SpecLinkGraph,
 };
 
 /// Main linker state
@@ -26,7 +26,7 @@ pub struct LinkContext<'a> {
     pub opened_library_names: HashSet<String>,
 
     /// Parsed COFF inputs
-    pub input_coffs: IndexMap<CoffPath<'a>, CoffFile<'a>>,
+    pub input_coffs: IndexMap<FilePath<'a>, CoffFile<'a>>,
 
     /// Parsed lazily loaded archives
     pub lazy_archives: IndexMap<&'a Path, LinkArchive<'a>>,
