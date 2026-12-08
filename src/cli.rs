@@ -7,12 +7,11 @@ use std::{
 
 use boflink_stdext::path::PathExt;
 use indexmap::IndexSet;
-use object::pe::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386};
+use object::pe::{self, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386};
 use os_str_bytes::OsStrBytesExt;
 
 use crate::{
     bail,
-    linker::LinkerTargetArch,
     logging::{self, logger},
 };
 use anyhow::Context;
@@ -622,11 +621,11 @@ impl Emulation {
     }
 }
 
-impl From<Emulation> for LinkerTargetArch {
+impl From<Emulation> for u16 {
     fn from(value: Emulation) -> Self {
         match value {
-            Emulation::I386Pep => LinkerTargetArch::Amd64,
-            Emulation::I386Pe => LinkerTargetArch::I386,
+            Emulation::I386Pep => pe::IMAGE_FILE_MACHINE_AMD64,
+            Emulation::I386Pe => pe::IMAGE_FILE_MACHINE_I386,
         }
     }
 }

@@ -1,12 +1,11 @@
 use std::{collections::HashMap, path::Path};
 
 use bumpalo::Bump;
-use object::Architecture;
+use object::pe;
 
 use crate::{
     archive::{LinkArchive, LinkArchiveMemberVariant},
     coff::{ImportFile, ImportName, ImportType},
-    linker::LinkerTargetArch,
 };
 
 const BEACONAPI_SYMBOLS: &[&str] = &[
@@ -86,11 +85,10 @@ impl<'a> std::default::Default for ApiSymbols<'a> {
 
 impl<'a> ApiSymbols<'a> {
     /// Creates a new [`ApiSymbols`] but using the Beacon API symbols.
-    pub fn beacon(bump: &'a Bump, architecture: LinkerTargetArch) -> ApiSymbols<'a> {
+    pub fn beacon(bump: &'a Bump, architecture: u16) -> ApiSymbols<'a> {
         let mut symbols = HashMap::with_capacity(BEACONAPI_SYMBOLS.len() * 2);
-        let architecture = Architecture::from(architecture);
 
-        if architecture == Architecture::I386 {
+        if architecture == pe::IMAGE_FILE_MACHINE_I386 {
             for &name in BEACONAPI_SYMBOLS {
                 let mangled = &*bump.alloc_str(&format!("_{name}"));
 
@@ -155,12 +153,12 @@ impl<'a> ApiSymbols<'a> {
 }
 
 const fn make_import_member<'a>(
-    architecture: Architecture,
+    machine: u16,
     symbol: &'a str,
     import_name: &'a str,
 ) -> ImportFile<'a> {
     ImportFile {
-        architecture,
+        machine,
         symbol,
         dll: "Beacon API",
         import: ImportName::Name(import_name),

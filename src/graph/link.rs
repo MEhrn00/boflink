@@ -11,18 +11,18 @@ use anyhow::{Context, anyhow, bail};
 use indexmap::{IndexMap, IndexSet};
 use log::warn;
 use object::{
-    Architecture, ComdatKind, Object, ObjectSection, ObjectSymbol, SectionIndex,
+    ComdatKind, Object, ObjectSection, ObjectSymbol, SectionIndex,
     coff::{CoffFile, CoffHeader, ImageSymbol},
     pe,
 };
 
 use crate::{
     coff::{ImportFile, ImportName},
+    context::display_machine,
     graph::{
         edge::{WeakDefaultEdgeWeight, WeakDefaultSearch},
         node::{ImageScn, P2Align, SymbolName, SymbolNodeType},
     },
-    linker::LinkerTargetArch,
 };
 
 use super::{
@@ -43,7 +43,7 @@ pub(super) static ROOT_COFF: LazyLock<CoffNode> =
 /// The link graph.
 pub struct LinkGraph<'arena, 'data> {
     /// Target architecture.
-    pub(super) machine: LinkerTargetArch,
+    pub(super) machine: u16,
 
     /// List of section nodes in the graph.
     pub(super) section_nodes: Vec<&'arena SectionNode<'arena, 'data>>,
@@ -87,11 +87,12 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
         member_path: Option<&'data Path>,
         coff: &CoffFile<'data, &'data [u8], C>,
     ) -> anyhow::Result<()> {
-        if Architecture::from(self.machine) != coff.architecture() {
+        let machine = coff.coff_header().machine();
+        if machine != self.machine {
             bail!(
-                "invalid architecture '{:?}', expected '{:?}'",
-                Architecture::from(self.machine),
-                coff.architecture()
+                "invalid architecture '{}', expected '{:?}'",
+                display_machine(machine),
+                display_machine(self.machine),
             );
         }
 
@@ -153,7 +154,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
             let coff_symbol = symbol.coff_symbol();
 
             let graph_symbol = SymbolNode::try_from_symbol::<C>(
-                SymbolName::new(symbol_name, self.machine == LinkerTargetArch::I386),
+                SymbolName::new(symbol_name, self.machine == pe::IMAGE_FILE_MACHINE_I386),
                 coff_symbol,
             )
             .with_context(|| format!("symbol '{}' at index {}", symbol_name, symbol.index()))?;
@@ -196,8 +197,9 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                                         | ImageScn::MEM_READ
                                         | ImageScn::MEM_WRITE)
                                         .with_align(P2Align::new(match self.machine {
-                                            LinkerTargetArch::Amd64 => 8,
-                                            LinkerTargetArch::I386 => 4,
+                                            pe::IMAGE_FILE_MACHINE_AMD64 => 8,
+                                            pe::IMAGE_FILE_MACHINE_I386 => 4,
+                                            o => unreachable!("attempt to create P2Align using unsupported machine {o:#x}"),
                                         })),
                                     SectionNodeData::Uninitialized(0),
                                     0,
@@ -496,11 +498,11 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
             .copied()
             .unwrap_or_else(|| panic!("symbol {symbol} does not exist"));
 
-        if import.architecture != self.machine.into() {
+        if import.machine != self.machine {
             bail!(
                 "invalid architecture '{:?}', expected '{:?}'",
-                Architecture::from(self.machine),
-                import.architecture
+                import.machine,
+                display_machine(self.machine),
             );
         }
 
@@ -510,7 +512,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 warn!(
                     "found ordinal import value '{o}' for symbol \"{symbol}\". Linking public symbol name."
                 );
-                if import.architecture == Architecture::I386 {
+                if import.machine == pe::IMAGE_FILE_MACHINE_I386 {
                     import.symbol.trim_start_matches('_')
                 } else {
                     import.symbol
@@ -524,7 +526,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 library,
                 ImportEdgeWeight::new(SymbolName::new(
                     import_name,
-                    self.machine == LinkerTargetArch::I386,
+                    self.machine == pe::IMAGE_FILE_MACHINE_I386,
                 )),
             )
         });

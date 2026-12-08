@@ -12,8 +12,8 @@ use object::{
 };
 
 use crate::{
+    context::display_machine,
     graph::node::{ImageScn, P2Align, SymbolName},
-    linker::LinkerTargetArch,
 };
 
 use super::{
@@ -42,7 +42,7 @@ enum SectionCategory<'a> {
 /// post-processing and building the linked output file.
 pub struct BuiltLinkGraph<'arena, 'data> {
     /// Machine value for the output COFF.
-    machine: LinkerTargetArch,
+    machine: u16,
 
     /// The section nodes partitioned by category.
     section_nodes: BTreeMap<SectionCategory<'arena>, Vec<&'arena SectionNode<'arena, 'data>>>,
@@ -385,7 +385,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
                             &*self
                                 .arena
                                 .alloc_str(&format!("__imp_{}", import_name.as_str())),
-                            self.machine == LinkerTargetArch::I386,
+                            self.machine == pe::IMAGE_FILE_MACHINE_I386,
                         ),
                         pe::IMAGE_SYM_CLASS_EXTERNAL,
                         false,
@@ -400,12 +400,16 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
                         thunk_section,
                         thunk_import_symbol,
                         match self.machine {
-                            LinkerTargetArch::Amd64 => {
+                            pe::IMAGE_FILE_MACHINE_AMD64 => {
                                 RelocationEdgeWeight::new(2, IMAGE_REL_AMD64_REL32)
                             }
-                            LinkerTargetArch::I386 => {
+                            pe::IMAGE_FILE_MACHINE_I386 => {
                                 RelocationEdgeWeight::new(2, IMAGE_REL_I386_DIR32)
                             }
+                            o => panic!(
+                                "unsupported machine for relocation thunks: '{}'",
+                                display_machine(o)
+                            ),
                         },
                     )
                 });

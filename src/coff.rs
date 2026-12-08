@@ -1,7 +1,7 @@
 use std::str::Utf8Error;
 
-use anyhow::Context;
-use object::{Architecture, pe::IMAGE_FILE_MACHINE_UNKNOWN};
+use anyhow::{Context, bail};
+use object::pe::{self, IMAGE_FILE_MACHINE_UNKNOWN};
 
 /// An exported name from a DLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +50,8 @@ impl From<object::read::coff::ImportType> for ImportType {
 /// A short COFF member from import libraries.
 #[derive(Debug, Clone)]
 pub struct ImportFile<'a> {
-    /// The architecture for the import.
-    pub architecture: Architecture,
+    /// The imported symbol file machine
+    pub machine: u16,
 
     /// The public symbol name.
     pub symbol: &'a str,
@@ -69,7 +69,7 @@ pub struct ImportFile<'a> {
 impl<'a> std::default::Default for ImportFile<'a> {
     fn default() -> Self {
         Self {
-            architecture: Architecture::Unknown,
+            machine: pe::IMAGE_FILE_MACHINE_UNKNOWN,
             symbol: "",
             dll: "",
             import: ImportName::Ordinal(0),
@@ -82,7 +82,7 @@ impl<'a> ImportFile<'a> {
     pub fn parse(data: &'a [u8]) -> anyhow::Result<Self> {
         let parsed = object::read::coff::ImportFile::parse(data)?;
         Ok(Self {
-            architecture: parsed.architecture(),
+            machine: arch_to_machine(parsed.architecture())?,
             symbol: std::str::from_utf8(parsed.symbol())
                 .context("symbol field value could not be parsed")?,
             dll: std::str::from_utf8(parsed.dll())
@@ -94,6 +94,17 @@ impl<'a> ImportFile<'a> {
             typ: parsed.import_type().into(),
         })
     }
+}
+
+pub fn arch_to_machine(arch: object::Architecture) -> anyhow::Result<u16> {
+    Ok(match arch {
+        object::Architecture::Unknown => pe::IMAGE_FILE_MACHINE_UNKNOWN,
+        object::Architecture::X86_64 => pe::IMAGE_FILE_MACHINE_AMD64,
+        object::Architecture::I386 => pe::IMAGE_FILE_MACHINE_I386,
+        object::Architecture::Aarch64 => pe::IMAGE_FILE_MACHINE_ARM64,
+        object::Architecture::Arm => pe::IMAGE_FILE_MACHINE_ARM,
+        o => bail!("invalid or unsupported architecture '{o:?}'"),
+    })
 }
 
 pub fn object_is_import_file(data: impl AsRef<[u8]>) -> bool {

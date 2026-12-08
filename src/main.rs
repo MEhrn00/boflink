@@ -10,17 +10,21 @@ use anyhow::{Context, Result, anyhow, bail};
 use boflink_stdext::{path::PathExt, time::DurationExt};
 use bstr::ByteSlice;
 use log::{error, info, warn};
-use object::{Object, ObjectSymbol, coff::CoffFile};
+use object::{
+    Object, ObjectSymbol,
+    coff::{CoffFile, CoffHeader},
+    pe,
+};
 use typed_arena::Arena;
 
 use crate::{
     archive::{LinkArchive, LinkArchiveMemberVariant},
     bofapi::ApiSymbols,
     cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgVariant},
-    context::{FileBuffer, LinkContext, LinkerArena},
+    context::{FileBuffer, LinkContext, LinkerArena, display_machine},
     directives::{LinkerDirective, parse_linker_directives},
     graph::LinkGraph,
-    linker::{CoffPath, LinkerTargetArch, check_errored},
+    linker::{CoffPath, check_errored},
 };
 
 mod archive;
@@ -116,8 +120,16 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
     }
 
     // Get target architecture for the linker
-    let target_arch = identify_target_architecture(&ctx)
-        .context("cannot detect target architecture from input files")?;
+    let target_arch = identify_target_architecture(&ctx);
+    match target_arch {
+        pe::IMAGE_FILE_MACHINE_AMD64 | pe::IMAGE_FILE_MACHINE_I386 => (),
+        o => {
+            bail!(
+                "cannot detect target architecture from input files: unknown or unsupported machine '{}'",
+                display_machine(o)
+            );
+        }
+    }
 
     // Read symbols from custom API or use the built-in Beacon API symbols
     read_api_symbols(&mut ctx, target_arch)?;
@@ -360,22 +372,20 @@ fn find_library<'a>(
     }
 }
 
-fn identify_target_architecture(ctx: &LinkContext) -> Option<LinkerTargetArch> {
+fn identify_target_architecture(ctx: &LinkContext) -> u16 {
     if let Some(machine) = ctx.options.machine {
-        return Some(machine.into());
+        return machine.into();
     }
     for coff in ctx.input_coffs.values() {
-        if let Ok(arch) = LinkerTargetArch::try_from(coff.architecture()) {
-            return Some(arch);
+        let machine = coff.coff_header().machine();
+        if machine != pe::IMAGE_FILE_MACHINE_UNKNOWN {
+            return machine;
         }
     }
-    None
+    pe::IMAGE_FILE_MACHINE_UNKNOWN
 }
 
-fn read_api_symbols<'a>(
-    ctx: &mut LinkContext<'a>,
-    target_arch: LinkerTargetArch,
-) -> anyhow::Result<()> {
+fn read_api_symbols<'a>(ctx: &mut LinkContext<'a>, machine: u16) -> anyhow::Result<()> {
     ctx.api_symbols = if let Some(custom_api) = open_custom_api(ctx) {
         let custom_api = custom_api?;
         let api_archive = LinkArchive::parse(custom_api.data.as_slice())
@@ -383,7 +393,7 @@ fn read_api_symbols<'a>(
         ApiSymbols::new(custom_api.path.as_path(), api_archive)
             .with_context(|| format!("{}", custom_api.path.display()))?
     } else {
-        ApiSymbols::beacon(&ctx.arena.bump, target_arch)
+        ApiSymbols::beacon(&ctx.arena.bump, machine)
     };
     Ok(())
 }

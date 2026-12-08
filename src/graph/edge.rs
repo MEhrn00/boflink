@@ -1,9 +1,6 @@
 use std::{cell::Cell, marker::PhantomData};
 
-use crate::{
-    graph::node::{LibraryNode, SectionNode, SymbolNode},
-    linker::LinkerTargetArch,
-};
+use crate::graph::node::{LibraryNode, SectionNode, SymbolNode};
 
 use super::node::{BorrowedSymbolName, SymbolReferencesIter};
 
@@ -357,9 +354,9 @@ impl RelocationEdgeWeight {
         self.typ
     }
 
-    pub fn is_vabased(&self, arch: LinkerTargetArch) -> bool {
+    pub fn is_vabased(&self, machine: u16) -> bool {
         let typ = self.typ();
-        if arch == LinkerTargetArch::Amd64 {
+        if machine == pe::IMAGE_FILE_MACHINE_AMD64 {
             typ == pe::IMAGE_REL_AMD64_ADDR64 || typ == pe::IMAGE_REL_AMD64_ADDR32
         } else {
             typ == pe::IMAGE_REL_I386_DIR32

@@ -14,7 +14,7 @@ use object::{
 
 use std::ffi::CStr;
 
-use crate::coff::{ImportFile, ImportName, ImportType, object_is_import_file};
+use crate::coff::{ImportFile, ImportName, ImportType, arch_to_machine, object_is_import_file};
 
 /// A parsed archive file for linking.
 pub struct LinkArchive<'a> {
@@ -440,7 +440,7 @@ impl<'a> LegacyImportSymbolMember<'a> {
             import_symbol.context("import address table entry is missing or malformed")?;
 
         let mut import = ImportFile {
-            architecture: coff.architecture(),
+            machine: arch_to_machine(coff.architecture())?,
             typ: ImportType::Data,
             ..Default::default()
         };

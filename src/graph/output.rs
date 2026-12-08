@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use log::debug;
 use object::{
     pe::{
-        IMAGE_FILE_LINE_NUMS_STRIPPED, IMAGE_REL_AMD64_ADDR32, IMAGE_REL_AMD64_ADDR32NB,
+        self, IMAGE_FILE_LINE_NUMS_STRIPPED, IMAGE_REL_AMD64_ADDR32, IMAGE_REL_AMD64_ADDR32NB,
         IMAGE_REL_AMD64_ADDR64, IMAGE_REL_AMD64_REL32, IMAGE_REL_AMD64_REL32_5,
         IMAGE_REL_AMD64_SECREL, IMAGE_REL_AMD64_SECTION, IMAGE_REL_I386_ABSOLUTE,
         IMAGE_REL_I386_DIR32, IMAGE_REL_I386_DIR32NB, IMAGE_REL_I386_REL32, IMAGE_REL_I386_SECREL,
@@ -15,10 +15,7 @@ use object::{
     write::coff::{Relocation, Writer},
 };
 
-use crate::{
-    graph::node::{ImageScn, P2Align},
-    linker::LinkerTargetArch,
-};
+use crate::graph::node::{ImageScn, P2Align};
 
 use super::{
     LinkGraphArena,
@@ -77,7 +74,7 @@ impl<'arena, 'data> OutputSection<'arena, 'data> {
 /// the built link graph to the output sections.
 pub struct OutputGraph<'arena, 'data> {
     /// Target architecture
-    machine: LinkerTargetArch,
+    machine: u16,
 
     /// The list of output sections.
     output_sections: Vec<OutputSection<'arena, 'data>>,
@@ -94,12 +91,13 @@ pub struct OutputGraph<'arena, 'data> {
 
 impl<'arena, 'data> OutputGraph<'arena, 'data> {
     pub fn new(
-        machine: LinkerTargetArch,
+        machine: u16,
         output_sections: Vec<OutputSection<'arena, 'data>>,
         api_node: Option<&'arena LibraryNode<'arena, 'data>>,
         library_nodes: IndexMap<&'data str, &'arena LibraryNode<'arena, 'data>>,
         arena: &'arena LinkGraphArena,
     ) -> OutputGraph<'arena, 'data> {
+        assert!(machine != pe::IMAGE_FILE_MACHINE_UNKNOWN);
         Self {
             machine,
             output_sections,
@@ -294,7 +292,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
             }
         }
 
-        let mangling_prefix = if self.machine == LinkerTargetArch::I386 {
+        let mangling_prefix = if self.machine == pe::IMAGE_FILE_MACHINE_I386 {
             "_"
         } else {
             ""
@@ -348,7 +346,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
 
                 let name = self.arena.alloc_str(&format!(
                     "__imp_{mangling_prefix}{library_name}${symbol_name}",
-                    mangling_prefix = if self.machine == LinkerTargetArch::I386 {
+                    mangling_prefix = if self.machine == pe::IMAGE_FILE_MACHINE_I386 {
                         "_"
                     } else {
                         ""
@@ -378,7 +376,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
         // Write out the file header
         coff_writer
             .write_file_header(object::write::coff::FileHeader {
-                machine: self.machine.into(),
+                machine: self.machine,
                 time_date_stamp: 0,
                 characteristics: IMAGE_FILE_LINE_NUMS_STRIPPED,
             })
@@ -785,7 +783,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
                     };
 
                     if !reloc.is_vabased(self.machine) && is_intrasection() {
-                        if self.machine == LinkerTargetArch::Amd64 {
+                        if self.machine == pe::IMAGE_FILE_MACHINE_AMD64 {
                             apply_amd64_rel(
                                 reloc_data,
                                 reloc.typ(),
@@ -803,7 +801,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
                             )?;
                         }
                     } else if target_symbol.is_section_symbol() || target_symbol.is_label() {
-                        if self.machine == LinkerTargetArch::Amd64
+                        if self.machine == pe::IMAGE_FILE_MACHINE_AMD64
                             && reloc.typ() == IMAGE_REL_AMD64_ADDR64
                         {
                             add64(reloc_data, target_addr)?;

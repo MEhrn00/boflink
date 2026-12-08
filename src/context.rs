@@ -1,11 +1,12 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
     path::{Path, PathBuf},
 };
 
 use bumpalo::Bump;
 use indexmap::{IndexMap, IndexSet};
-use object::coff::CoffFile;
+use object::{coff::CoffFile, pe};
 use typed_arena::Arena;
 
 use crate::{
@@ -67,4 +68,21 @@ pub struct LinkerArena {
 pub struct FileBuffer {
     pub path: PathBuf,
     pub data: Vec<u8>,
+}
+
+pub fn display_machine(machine: u16) -> Cow<'static, str> {
+    match machine {
+        pe::IMAGE_FILE_MACHINE_AMD64 => "IMAGE_FILE_MACHINE_UNKNOWN".into(),
+        pe::IMAGE_FILE_MACHINE_I386 => "IMAGE_FILE_MACHINE_I386".into(),
+        pe::IMAGE_FILE_MACHINE_ARM => "IMAGE_FILE_MACHINE_ARM".into(),
+        pe::IMAGE_FILE_MACHINE_ARM64 => "IMAGE_FILE_MACHINE_ARM64".into(),
+        pe::IMAGE_FILE_MACHINE_ARM64EC => "IMAGE_FILE_MACHINE_ARM64EC".into(),
+        pe::IMAGE_FILE_MACHINE_ARM64X => "IMAGE_FILE_MACHINE_ARM64X".into(),
+        pe::IMAGE_FILE_MACHINE_ARMNT => "IMAGE_FILE_MACHINE_ARMNT".into(),
+        pe::IMAGE_FILE_MACHINE_THUMB => "IMAGE_FILE_MACHINE_THUMB".into(),
+        pe::IMAGE_FILE_MACHINE_RISCV64 => "IMAGE_FILE_MACHINE_RISCV64".into(),
+        pe::IMAGE_FILE_MACHINE_RISCV32 => "IMAGE_FILE_MACHINE_RISCV32".into(),
+        pe::IMAGE_FILE_MACHINE_UNKNOWN => "IMAGE_FILE_MACHINE_UNKNOWN".into(),
+        o => Cow::Owned(format!("{o:#x}")),
+    }
 }

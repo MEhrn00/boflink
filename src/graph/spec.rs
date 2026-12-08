@@ -6,8 +6,6 @@ use object::{
     coff::{CoffFile, CoffHeader, ImageSymbol},
 };
 
-use crate::linker::LinkerTargetArch;
-
 use super::{
     LinkGraph, ROOT_COFF,
     cache::LinkGraphCache,
@@ -103,7 +101,7 @@ impl SpecLinkGraph {
     pub fn alloc_graph<'a, 'data>(
         &self,
         arena: &'a LinkGraphArena,
-        machine: LinkerTargetArch,
+        machine: u16,
     ) -> LinkGraph<'a, 'data> {
         LinkGraph {
             machine,
