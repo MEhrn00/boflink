@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, path::Path};
 
 use anyhow::{Context, anyhow, bail};
+use bstr::ByteSlice;
 use indexmap::IndexMap;
 use object::{
     Architecture, Object, ObjectSection, ObjectSymbol, SymbolSection,
@@ -65,14 +66,16 @@ impl<'a> LinkArchive<'a> {
     pub fn extract_symbol(
         &self,
         symbol: &'a str,
-    ) -> anyhow::Result<Option<(&'a Path, LinkArchiveMemberVariant<'a>)>> {
+    ) -> anyhow::Result<Option<(&'a [u8], LinkArchiveMemberVariant<'a>)>> {
         let extracted = self.extract_archive_symbol(symbol)?;
         if let Some(member) = extracted {
-            let member_name = std::str::from_utf8(member.name()).context("archive member name")?;
+            let member_name = member.name();
 
             Ok(Some(
                 self.parse_archive_member(&member, member_name)
-                    .with_context(|| format!("archive member '{member_name}'"))?,
+                    .with_context(|| {
+                        format!("archive member '{}'", member_name.to_path_lossy().display())
+                    })?,
             ))
         } else {
             Ok(None)
@@ -104,15 +107,13 @@ impl<'a> LinkArchive<'a> {
     fn parse_archive_member(
         &self,
         member: &ArchiveMember<'a>,
-        member_name: &'a str,
-    ) -> anyhow::Result<(&'a Path, LinkArchiveMemberVariant<'a>)> {
+        member_name: &'a [u8],
+    ) -> anyhow::Result<(&'a [u8], LinkArchiveMemberVariant<'a>)> {
         let member_data = member.data(self.archive_data)?;
-
-        let member_path = Path::new(member_name);
 
         if object_is_import_file(member_data) {
             Ok((
-                member_path,
+                member_name,
                 LinkArchiveMemberVariant::Import(ImportFile::parse(member_data)?),
             ))
         } else {
@@ -120,9 +121,9 @@ impl<'a> LinkArchive<'a> {
 
             if LegacyImportSymbolMember::check(&coff) {
                 self.parse_legacy_import(member_name, &coff)
-                    .map(|member| (member_path, LinkArchiveMemberVariant::Import(member)))
+                    .map(|member| (member_name, LinkArchiveMemberVariant::Import(member)))
             } else {
-                Ok((member_path, LinkArchiveMemberVariant::Coff(coff)))
+                Ok((member_name, LinkArchiveMemberVariant::Coff(coff)))
             }
         }
     }
@@ -130,11 +131,9 @@ impl<'a> LinkArchive<'a> {
     /// Parses a COFF from the archive as a legacy import symbol member.
     fn parse_legacy_import(
         &self,
-        member_name: &str,
+        member_name: &[u8],
         coff: &CoffFile<'a>,
     ) -> anyhow::Result<ImportFile<'a>> {
-        let member_path = Path::new(member_name);
-
         // Parse this COFF as a symbol member
         let mut symbol_member = LegacyImportSymbolMember::parse(coff)?;
 
@@ -155,15 +154,19 @@ impl<'a> LinkArchive<'a> {
                         )
                     })?;
 
-                let head_coff_data = head_coff_member
-                    .data(self.archive_data)
-                    .with_context(|| format!("archive member {}", member_path.display()))?;
+                let head_coff_data =
+                    head_coff_member.data(self.archive_data).with_context(|| {
+                        format!("archive member {}", member_name.to_path_lossy().display())
+                    })?;
 
-                let head_coff: CoffFile = CoffFile::parse(head_coff_data)
-                    .with_context(|| format!("archive member {}", member_path.display()))?;
+                let head_coff: CoffFile = CoffFile::parse(head_coff_data).with_context(|| {
+                    format!("archive member {}", member_name.to_path_lossy().display())
+                })?;
 
-                let legacy_head_member = LegacyImportHeadMember::parse(&head_coff)
-                    .with_context(|| format!("archive member {}", member_path.display()))?;
+                let legacy_head_member =
+                    LegacyImportHeadMember::parse(&head_coff).with_context(|| {
+                        format!("archive member {}", member_name.to_path_lossy().display())
+                    })?;
 
                 // Get the tail COFF for the head member.
                 let tail_coff_member = self
@@ -222,7 +225,7 @@ pub struct LinkArchiveCoffMembersIterator<'b, 'a> {
 }
 
 impl<'b, 'a> Iterator for LinkArchiveCoffMembersIterator<'b, 'a> {
-    type Item = anyhow::Result<(&'a Path, CoffFile<'a>)>;
+    type Item = anyhow::Result<(&'a [u8], CoffFile<'a>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         for member in self.iter.by_ref() {
@@ -231,19 +234,21 @@ impl<'b, 'a> Iterator for LinkArchiveCoffMembersIterator<'b, 'a> {
                 Err(e) => return Some(Err(e.into())),
             };
 
-            let member_name = match std::str::from_utf8(member.name()) {
-                Ok(member_name) => member_name,
-                Err(e) => return Some(Err(e.into())),
-            };
+            let member_name = member.name();
 
-            let (member_path, member) =
+            let (member_name, member) =
                 match self.archive.parse_archive_member(&member, member_name) {
                     Ok(parsed) => parsed,
-                    Err(e) => return Some(Err(anyhow!("archive member {}: {e}", member_name))),
+                    Err(e) => {
+                        return Some(Err(anyhow!(
+                            "archive member {}: {e}",
+                            member_name.to_path_lossy().display()
+                        )));
+                    }
                 };
 
             if let LinkArchiveMemberVariant::Coff(coff) = member {
-                return Some(Ok((member_path, coff)));
+                return Some(Ok((member_name, coff)));
             }
         }
 
@@ -301,15 +306,14 @@ impl<'b, 'a> LinkArchiveSymbol<'b, 'a> {
     }
 
     /// Extracts the archive member for this symbol.
-    pub fn extract(&self) -> anyhow::Result<(&'a Path, LinkArchiveMemberVariant<'a>)> {
+    pub fn extract(&self) -> anyhow::Result<(&'a [u8], LinkArchiveMemberVariant<'a>)> {
         let member = self
             .archive
             .archive_file
             .member(self.offset)
             .map_err(anyhow::Error::new)?;
 
-        let member_name = std::str::from_utf8(member.name())?;
-        self.archive.parse_archive_member(&member, member_name)
+        self.archive.parse_archive_member(&member, member.name())
     }
 }
 

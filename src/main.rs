@@ -274,9 +274,9 @@ fn read_archive_members<'a>(
     archive: LinkArchive<'a>,
 ) -> anyhow::Result<()> {
     for member in archive.coff_members() {
-        let (member_path, coff) = member?;
+        let (member_name, coff) = member?;
 
-        let file_path = FilePath::new(path).with_member(member_path.as_os_str().as_encoded_bytes());
+        let file_path = FilePath::new(path).with_member(member_name);
         if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
             ctx.spec_graph.add_coff(&coff);
             coff_entry.insert(coff);
@@ -314,12 +314,11 @@ fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
                 continue;
             }
 
-            let Ok((member_path, LinkArchiveMemberVariant::Coff(coff_member))) = symbol.extract()
+            let Ok((member_name, LinkArchiveMemberVariant::Coff(coff_member))) = symbol.extract()
             else {
                 return;
             };
-            let file_path = FilePath::new(*archive_path)
-                .with_member(member_path.as_os_str().as_encoded_bytes());
+            let file_path = FilePath::new(*archive_path).with_member(member_name);
             ctx.input_coffs.insert(file_path, coff_member);
             return;
         }
@@ -520,7 +519,7 @@ fn resolve_symbol_from<'a>(
     archive_index: usize,
 ) -> anyhow::Result<bool> {
     let (library_path, library) = ctx.lazy_archives.get_index(archive_index).unwrap();
-    let Some((member_path, member)) = library.extract_symbol(symbol_name)? else {
+    let Some((member_name, member)) = library.extract_symbol(symbol_name)? else {
         return Ok(false);
     };
 
@@ -529,8 +528,7 @@ fn resolve_symbol_from<'a>(
             add_coff_file(
                 ctx,
                 graph,
-                FilePath::new(*library_path)
-                    .with_member(member_path.as_os_str().as_encoded_bytes()),
+                FilePath::new(*library_path).with_member(member_name),
                 coff,
             )?;
         }
