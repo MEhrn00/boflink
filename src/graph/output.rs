@@ -15,12 +15,12 @@ use object::{
     write::coff::{Relocation, Writer},
 };
 
-use crate::graph::node::{ImageScn, P2Align};
-
-use super::{
-    LinkGraphArena,
-    node::{LibraryNode, SectionName, SectionNode, SectionNodeData, SymbolNodeType},
+use crate::{
+    context::LinkerArena,
+    graph::node::{ImageScn, P2Align},
 };
+
+use super::node::{LibraryNode, SectionName, SectionNode, SectionNodeData, SymbolNodeType};
 
 /// An output section for the [`OutputGraph`].
 pub struct OutputSection<'arena, 'data> {
@@ -72,31 +72,31 @@ impl<'arena, 'data> OutputSection<'arena, 'data> {
 ///
 /// This contains an additional output map which maps the input sections from
 /// the built link graph to the output sections.
-pub struct OutputGraph<'arena, 'data> {
+pub struct OutputGraph<'a> {
+    /// Graph arena allocator.
+    arena: &'a LinkerArena<'a>,
+
     /// Target architecture
     machine: u16,
 
     /// The list of output sections.
-    output_sections: Vec<OutputSection<'arena, 'data>>,
+    output_sections: Vec<OutputSection<'a, 'a>>,
 
     /// The API library node
-    api_node: Option<&'arena LibraryNode<'arena, 'data>>,
+    api_node: Option<&'a LibraryNode<'a, 'a>>,
 
     /// The library nodes
-    library_nodes: IndexMap<&'data str, &'arena LibraryNode<'arena, 'data>>,
-
-    /// Graph arena allocator.
-    arena: &'arena LinkGraphArena,
+    library_nodes: IndexMap<&'a str, &'a LibraryNode<'a, 'a>>,
 }
 
-impl<'arena, 'data> OutputGraph<'arena, 'data> {
+impl<'a> OutputGraph<'a> {
     pub fn new(
         machine: u16,
-        output_sections: Vec<OutputSection<'arena, 'data>>,
-        api_node: Option<&'arena LibraryNode<'arena, 'data>>,
-        library_nodes: IndexMap<&'data str, &'arena LibraryNode<'arena, 'data>>,
-        arena: &'arena LinkGraphArena,
-    ) -> OutputGraph<'arena, 'data> {
+        output_sections: Vec<OutputSection<'a, 'a>>,
+        api_node: Option<&'a LibraryNode<'a, 'a>>,
+        library_nodes: IndexMap<&'a str, &'a LibraryNode<'a, 'a>>,
+        arena: &'a LinkerArena<'a>,
+    ) -> OutputGraph<'a> {
         assert!(machine != pe::IMAGE_FILE_MACHINE_UNKNOWN);
         Self {
             machine,
@@ -303,7 +303,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
             for import in api_node.imports() {
                 let symbol = import.source();
 
-                let name = self.arena.alloc_str(&format!(
+                let name = self.arena.bump.alloc_str(&format!(
                     "__imp_{mangling_prefix}{symbol_name}",
                     symbol_name = import.weight().import_name(),
                 ));
@@ -344,7 +344,7 @@ impl<'arena, 'data> OutputGraph<'arena, 'data> {
             for import in library.imports() {
                 let symbol = import.source();
 
-                let name = self.arena.alloc_str(&format!(
+                let name = self.arena.bump.alloc_str(&format!(
                     "__imp_{mangling_prefix}{library_name}${symbol_name}",
                     mangling_prefix = if self.machine == pe::IMAGE_FILE_MACHINE_I386 {
                         "_"

@@ -12,7 +12,7 @@ use bstr::ByteSlice;
 use log::{error, info, warn};
 use object::{
     Object, ObjectSymbol,
-    coff::{CoffFile, CoffHeader},
+    coff::{CoffFile, CoffHeader, ImageSymbol},
     pe,
 };
 use typed_arena::Arena;
@@ -137,8 +137,7 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
     read_api_symbols(&mut ctx, target_arch)?;
 
     // Build the graph
-    let graph_arena = ctx.spec_graph.alloc_arena();
-    let mut graph = ctx.spec_graph.alloc_graph(&graph_arena, target_arch);
+    let mut graph = alloc_link_graph(&ctx, target_arch);
 
     // Add COFFs to the link graph
     add_coff_inputs(&mut ctx, &mut graph);
@@ -235,7 +234,6 @@ fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow:
 
                 let file_path = FilePath::new(buffer.path.as_path());
                 if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
-                    ctx.spec_graph.add_coff(&coff);
                     coff_entry.insert(coff);
                 }
             }
@@ -278,7 +276,6 @@ fn read_archive_members<'a>(
 
         let file_path = FilePath::new(path).with_member(member_name);
         if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
-            ctx.spec_graph.add_coff(&coff);
             coff_entry.insert(coff);
         }
     }
@@ -419,7 +416,58 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<&'a F
     })
 }
 
-fn add_coff_inputs<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>) {
+fn alloc_link_graph<'a>(ctx: &LinkContext<'a>, machine: u16) -> LinkGraph<'a> {
+    let mut coffs = 0usize;
+    let mut sections = 0usize;
+    let mut symbols = 0usize;
+    let mut externals = 0usize;
+    let mut relocs = 0usize;
+    let mut defs = 0usize;
+    let mut max_symbols = 0;
+    let mut max_sections = 0;
+
+    for coff in ctx.input_coffs.values() {
+        coffs += 1;
+        let section_count = coff.coff_symbol_table().len();
+        max_sections = max_sections.max(section_count);
+        max_symbols = max_symbols.max(coff.coff_symbol_table().len());
+        sections += section_count;
+        for symbol in coff.symbols() {
+            symbols += 1;
+            if symbol.is_global() {
+                externals += 1;
+            }
+
+            if symbol.is_definition() || symbol.coff_symbol().has_aux_section() {
+                defs += 1;
+            }
+        }
+        for section in coff.sections() {
+            relocs += section
+                .coff_relocations()
+                .map(|relocs| relocs.len())
+                .unwrap_or_default();
+        }
+    }
+
+    ctx.arena.coffs.reserve_extend(coffs);
+    ctx.arena.sections.reserve_extend(sections);
+    ctx.arena.symbols.reserve_extend(symbols);
+    ctx.arena.libraries.reserve_extend(ctx.lazy_archives.len());
+    ctx.arena.definitions.reserve_extend(defs);
+    ctx.arena.relocs.reserve_extend(relocs);
+    LinkGraph::new(
+        ctx.arena,
+        machine,
+        sections,
+        coffs,
+        externals,
+        max_symbols,
+        max_sections,
+    )
+}
+
+fn add_coff_inputs<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a>) {
     let coffs = std::mem::take(&mut ctx.input_coffs);
     for (path, coff) in coffs {
         if let Err(e) = add_coff_file(ctx, graph, path, coff) {
@@ -430,7 +478,7 @@ fn add_coff_inputs<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>)
 
 fn add_coff_file<'a>(
     ctx: &mut LinkContext<'a>,
-    graph: &mut LinkGraph<'a, 'a>,
+    graph: &mut LinkGraph<'a>,
     path: FilePath<'a>,
     coff: CoffFile<'a>,
 ) -> anyhow::Result<()> {
@@ -459,7 +507,7 @@ fn add_coff_file<'a>(
     graph.add_coff(path, &coff)
 }
 
-fn resolve_symbols<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>) {
+fn resolve_symbols<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a>) {
     loop {
         let resolvable_symbols = graph
             .archive_resolvable_externals()
@@ -489,7 +537,7 @@ fn resolve_symbols<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a, 'a>)
 
 fn resolve_symbol<'a>(
     ctx: &mut LinkContext<'a>,
-    graph: &mut LinkGraph<'a, 'a>,
+    graph: &mut LinkGraph<'a>,
     symbol_name: &'a str,
 ) -> anyhow::Result<bool> {
     if let Some(api_import) = ctx.api_symbols.get(symbol_name) {
@@ -514,7 +562,7 @@ fn resolve_symbol<'a>(
 
 fn resolve_symbol_from<'a>(
     ctx: &mut LinkContext<'a>,
-    graph: &mut LinkGraph<'a, 'a>,
+    graph: &mut LinkGraph<'a>,
     symbol_name: &'a str,
     archive_index: usize,
 ) -> anyhow::Result<bool> {

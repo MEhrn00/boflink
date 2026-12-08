@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, HashSet, LinkedList, hash_map},
     fmt::Write,
     hash::{DefaultHasher, Hasher},
-    sync::LazyLock,
 };
 
 use anyhow::{Context, anyhow, bail};
@@ -17,7 +16,7 @@ use object::{
 
 use crate::{
     coff::{ImportFile, ImportName},
-    context::display_machine,
+    context::{LinkerArena, display_machine},
     file_path::FilePath,
     graph::{
         edge::{WeakDefaultEdgeWeight, WeakDefaultSearch},
@@ -35,56 +34,77 @@ use super::{
     node::{CoffNode, LibraryNode, LibraryNodeWeight, SectionNode, SectionNodeData, SymbolNode},
 };
 
-pub type LinkGraphArena = bumpalo::Bump;
-
-pub(super) static ROOT_COFF: LazyLock<CoffNode> =
-    LazyLock::new(|| CoffNode::new(FilePath::new("<rooot>")));
-
 /// The link graph.
-pub struct LinkGraph<'arena, 'data> {
+pub struct LinkGraph<'a> {
+    /// Graph arena allocator.
+    pub(super) arena: &'a LinkerArena<'a>,
+
     /// Target architecture.
     pub(super) machine: u16,
 
     /// List of section nodes in the graph.
-    pub(super) section_nodes: Vec<&'arena SectionNode<'arena, 'data>>,
+    pub(super) section_nodes: Vec<&'a SectionNode<'a, 'a>>,
 
     /// The node for the COMMON section.
-    pub(super) common_section: OnceCell<&'arena SectionNode<'arena, 'data>>,
+    pub(super) common_section: OnceCell<&'a SectionNode<'a, 'a>>,
 
     /// Pseudo-COFF for holding metadata sections.
-    pub(super) root_coff: &'arena CoffNode<'data>,
+    pub(super) root_coff: &'a CoffNode<'a>,
 
     /// List of library nodes in the graph.
-    pub(super) library_nodes: IndexMap<&'data str, &'arena LibraryNode<'arena, 'data>>,
+    pub(super) library_nodes: IndexMap<&'a str, &'a LibraryNode<'a, 'a>>,
 
     /// List of COFF nodes in the graph.
-    pub(super) coff_nodes: IndexSet<&'arena CoffNode<'data>>,
+    pub(super) coff_nodes: IndexSet<&'a CoffNode<'a>>,
 
     /// The API node if it exists.
-    pub(super) api_node: Option<&'arena LibraryNode<'arena, 'data>>,
+    pub(super) api_node: Option<&'a LibraryNode<'a, 'a>>,
 
     /// List of symbols with external storage class.
-    pub(super) external_symbols: IndexMap<&'data str, &'arena SymbolNode<'arena, 'data>>,
+    pub(super) external_symbols: IndexMap<&'a str, &'a SymbolNode<'a, 'a>>,
 
     /// Local symbols without any definition (absolute/debug symbols)
-    pub(super) extraneous_symbols: LinkedList<&'arena SymbolNode<'arena, 'data>>,
+    pub(super) extraneous_symbols: LinkedList<&'a SymbolNode<'a, 'a>>,
 
     /// Number of nodes in the graph.
     pub(super) node_count: usize,
 
     /// COFF insertion cache.
-    pub(super) cache: LinkGraphCache<'arena, 'data>,
-
-    /// Graph arena allocator.
-    pub(super) arena: &'arena LinkGraphArena,
+    pub(super) cache: LinkGraphCache<'a, 'a>,
 }
 
-impl<'arena, 'data> LinkGraph<'arena, 'data> {
+impl<'a> LinkGraph<'a> {
+    pub fn new(
+        arena: &'a LinkerArena<'a>,
+        machine: u16,
+        section_count: usize,
+        coff_count: usize,
+        externals_count: usize,
+        max_symbols: usize,
+        max_sections: usize,
+    ) -> Self {
+        let root_coff = arena.coffs.alloc(CoffNode::new(FilePath::new("<root>")));
+        Self {
+            arena,
+            machine,
+            section_nodes: Vec::with_capacity(section_count),
+            common_section: OnceCell::new(),
+            library_nodes: IndexMap::new(),
+            coff_nodes: IndexSet::with_capacity(coff_count),
+            root_coff: &*root_coff,
+            api_node: None,
+            external_symbols: IndexMap::with_capacity(externals_count),
+            extraneous_symbols: LinkedList::new(),
+            cache: LinkGraphCache::with_capacity(max_symbols, max_sections),
+            node_count: 0,
+        }
+    }
+
     /// Adds a COFF to the graph.
     pub fn add_coff<C: CoffHeader>(
         &mut self,
-        path: FilePath<'data>,
-        coff: &CoffFile<'data, &'data [u8], C>,
+        path: FilePath<'a>,
+        coff: &CoffFile<'a, &'a [u8], C>,
     ) -> anyhow::Result<()> {
         let machine = coff.coff_header().machine();
         if machine != self.machine {
@@ -101,7 +121,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
             return Ok(());
         }
 
-        let coff_node = self.arena.alloc(coff_node);
+        let coff_node = self.arena.coffs.alloc(coff_node);
         self.node_count += 1;
         self.coff_nodes.insert(coff_node);
 
@@ -131,9 +151,13 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 comdat_count += 1;
             }
 
-            let section_node = self
-                .arena
-                .alloc_with(|| SectionNode::new(section_name, flags, data, 0, coff_node));
+            let section_node = self.arena.sections.alloc(SectionNode::new(
+                section_name,
+                flags,
+                data,
+                0,
+                coff_node,
+            ));
 
             self.node_count += 1;
 
@@ -168,16 +192,12 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                         }
                     })
                     .or_insert_with(|| {
-                        self.arena.alloc_with(|| {
-                            self.node_count += 1;
-                            graph_symbol
-                        })
+                        self.node_count += 1;
+                        self.arena.symbols.alloc(graph_symbol)
                     })
             } else {
-                self.arena.alloc_with(|| {
-                    self.node_count += 1;
-                    graph_symbol
-                })
+                self.node_count += 1;
+                self.arena.symbols.alloc(graph_symbol)
             };
 
             self.cache.insert_symbol(symbol.index(), graph_symbol);
@@ -189,7 +209,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                         // Add a definition link for COMMON symbols to hold the
                         // symbol value
                         let common_section = *self.common_section.get_or_init(|| {
-                            self.arena.alloc_with(|| {
+                            self.arena.sections.alloc(
                                 SectionNode::new(
                                     "COMMON data",
                                     (ImageScn::CNT_UNINITIALIZED_DATA
@@ -204,16 +224,14 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                                     0,
                                     self.root_coff,
                                 )
-                            })
-                        });
-
-                        let definition_edge = self.arena.alloc_with(|| {
-                            Edge::new(
-                                graph_symbol,
-                                common_section,
-                                DefinitionEdgeWeight::new(coff_symbol.value(), ComdatKind::Unknown),
                             )
                         });
+
+                        let definition_edge = self.arena.definitions.alloc(Edge::new(
+                            graph_symbol,
+                            common_section,
+                            DefinitionEdgeWeight::new(coff_symbol.value(), ComdatKind::Unknown),
+                        ));
 
                         graph_symbol.definitions().push_back(definition_edge);
                         common_section.definitions().push_back(definition_edge);
@@ -269,13 +287,11 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
 
                         associative_section
                             .associative_edges()
-                            .push_back(self.arena.alloc_with(|| {
-                                Edge::new(
-                                    associative_section,
-                                    graph_section,
-                                    AssociativeSectionEdgeWeight,
-                                )
-                            }));
+                            .push_back(self.arena.assocs.alloc(Edge::new(
+                                associative_section,
+                                graph_section,
+                                AssociativeSectionEdgeWeight,
+                            )));
                     } else {
                         let selection = match aux_section.selection {
                             pe::IMAGE_COMDAT_SELECT_ANY => ComdatKind::Any,
@@ -335,7 +351,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 }
             }
 
-            let definition_edge = self.arena.alloc(definition_edge);
+            let definition_edge = self.arena.definitions.alloc(definition_edge);
 
             // Link the definition to the symbol
             graph_symbol.definitions().push_back(definition_edge);
@@ -370,13 +386,11 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 format!("symbol '{}' at index {symbol_idx}", graph_symbol.name())
             })?;
 
-            let default_edge = self.arena.alloc_with(|| {
-                Edge::new(
-                    graph_symbol,
-                    default_symbol,
-                    WeakDefaultEdgeWeight::new(weak_search),
-                )
-            });
+            let default_edge = self.arena.weaks.alloc(Edge::new(
+                graph_symbol,
+                default_symbol,
+                WeakDefaultEdgeWeight::new(weak_search),
+            ));
 
             graph_symbol.weak_defaults().push_back(&*default_edge);
         }
@@ -397,16 +411,14 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                     )
                 })?;
 
-                let reloc_edge = self.arena.alloc_with(|| {
-                    Edge::new(
-                        graph_section,
-                        target_symbol,
-                        RelocationEdgeWeight::new(
-                            reloc.virtual_address.get(object::LittleEndian),
-                            reloc.typ.get(object::LittleEndian),
-                        ),
-                    )
-                });
+                let reloc_edge = self.arena.relocs.alloc(Edge::new(
+                    graph_section,
+                    target_symbol,
+                    RelocationEdgeWeight::new(
+                        reloc.virtual_address.get(object::LittleEndian),
+                        reloc.typ.get(object::LittleEndian),
+                    ),
+                ));
 
                 graph_section.relocations().push_back(reloc_edge);
                 target_symbol.references().push_back(reloc_edge);
@@ -431,9 +443,11 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
                 // Only add the associative edge if it does not already exist
                 code_section
                     .associative_edges()
-                    .push_back(self.arena.alloc_with(|| {
-                        Edge::new(code_section, pdata_section, AssociativeSectionEdgeWeight)
-                    }));
+                    .push_back(self.arena.assocs.alloc(Edge::new(
+                        code_section,
+                        pdata_section,
+                        AssociativeSectionEdgeWeight,
+                    )));
             }
         }
 
@@ -442,9 +456,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
 
     /// Returns an iterator over the names of the symbols which should be searched
     /// during archive symbol resolution
-    pub fn archive_resolvable_externals(
-        &self,
-    ) -> impl Iterator<Item = &'data str> + use<'_, 'data, 'arena> {
+    pub fn archive_resolvable_externals(&self) -> impl Iterator<Item = &'a str> + use<'_, 'a> {
         self.external_symbols
             .iter()
             .filter_map(|(name, symbol)| symbol.is_archive_visible().then_some(*name))
@@ -455,14 +467,11 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     ///
     /// # Panics
     /// Panics if `symbol` does not exist.
-    pub fn add_api_import(
-        &mut self,
-        symbol: &str,
-        import: &ImportFile<'data>,
-    ) -> anyhow::Result<()> {
+    pub fn add_api_import(&mut self, symbol: &str, import: &ImportFile<'a>) -> anyhow::Result<()> {
         let api_node = *self.api_node.get_or_insert_with(|| {
             self.arena
-                .alloc_with(|| LibraryNode::new(LibraryNodeWeight::new(import.dll)))
+                .libraries
+                .alloc(LibraryNode::new(LibraryNodeWeight::new(import.dll)))
         });
 
         self.add_import_edge(symbol, api_node, import)
@@ -475,11 +484,12 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     pub fn add_library_import(
         &mut self,
         symbol: &str,
-        import: &ImportFile<'data>,
+        import: &ImportFile<'a>,
     ) -> anyhow::Result<()> {
         let library_node = *self.library_nodes.entry(import.dll).or_insert_with(|| {
             self.arena
-                .alloc_with(|| LibraryNode::new(LibraryNodeWeight::new(import.dll)))
+                .libraries
+                .alloc(LibraryNode::new(LibraryNodeWeight::new(import.dll)))
         });
 
         self.add_import_edge(symbol, library_node, import)
@@ -488,8 +498,8 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     fn add_import_edge(
         &mut self,
         symbol: &str,
-        library: &'arena LibraryNode<'arena, 'data>,
-        import: &ImportFile<'data>,
+        library: &'a LibraryNode<'a, 'a>,
+        import: &ImportFile<'a>,
     ) -> anyhow::Result<()> {
         let symbol_node = self
             .external_symbols
@@ -519,16 +529,14 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
             }
         };
 
-        let import_edge = self.arena.alloc_with(|| {
-            Edge::new(
-                symbol_node,
-                library,
-                ImportEdgeWeight::new(SymbolName::new(
-                    import_name,
-                    self.machine == pe::IMAGE_FILE_MACHINE_I386,
-                )),
-            )
-        });
+        let import_edge = self.arena.imports.alloc(Edge::new(
+            symbol_node,
+            library,
+            ImportEdgeWeight::new(SymbolName::new(
+                import_name,
+                self.machine == pe::IMAGE_FILE_MACHINE_I386,
+            )),
+        ));
 
         symbol_node.imports().push_back(import_edge);
         library.imports().push_back(import_edge);
@@ -537,10 +545,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     }
 
     /// Finishes building the link graph.
-    pub fn finish(
-        self,
-        ignored_unresolved: &HashSet<String>,
-    ) -> Result<BuiltLinkGraph<'arena, 'data>, ()> {
+    pub fn finish(self, ignored_unresolved: &HashSet<String>) -> Result<BuiltLinkGraph<'a>, ()> {
         let mut errored = false;
 
         for symbol in self.external_symbols.values().copied() {
@@ -573,7 +578,7 @@ impl<'arena, 'data> LinkGraph<'arena, 'data> {
     pub fn finish_unresolved(
         self,
         ignored_unresolved: &HashSet<String>,
-    ) -> Result<BuiltLinkGraph<'arena, 'data>, ()> {
+    ) -> Result<BuiltLinkGraph<'a>, ()> {
         let mut errored = false;
 
         for symbol in self.external_symbols.values().copied() {

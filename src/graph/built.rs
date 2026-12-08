@@ -12,13 +12,13 @@ use object::{
 };
 
 use crate::{
-    context::display_machine,
+    context::{LinkerArena, display_machine},
     graph::node::{ImageScn, P2Align, SymbolName},
 };
 
 use super::{
     edge::{DefinitionEdgeWeight, Edge, RelocationEdgeWeight},
-    link::{LinkGraph, LinkGraphArena},
+    link::LinkGraph,
     node::{
         CoffNode, LibraryNode, ReachableDfs, SectionName, SectionNode, SectionNodeData,
         SectionType, SymbolNode, SymbolNodeType,
@@ -40,36 +40,36 @@ enum SectionCategory<'a> {
 ///
 /// This graph does not allow adding any more inputs and is only used for
 /// post-processing and building the linked output file.
-pub struct BuiltLinkGraph<'arena, 'data> {
+pub struct BuiltLinkGraph<'a> {
+    /// Graph arena allocator.
+    arena: &'a LinkerArena<'a>,
+
     /// Machine value for the output COFF.
     machine: u16,
 
     /// The section nodes partitioned by category.
-    section_nodes: BTreeMap<SectionCategory<'arena>, Vec<&'arena SectionNode<'arena, 'data>>>,
+    section_nodes: BTreeMap<SectionCategory<'a>, Vec<&'a SectionNode<'a, 'a>>>,
 
     /// The node for the COMMON section.
-    common_section: OnceCell<&'arena SectionNode<'arena, 'data>>,
+    common_section: OnceCell<&'a SectionNode<'a, 'a>>,
 
     /// Pseudo-COFF for holding metadata sections.
-    root_coff: &'arena CoffNode<'data>,
+    root_coff: &'a CoffNode<'a>,
 
     /// The library nodes in the graph.
-    library_nodes: IndexMap<&'data str, &'arena LibraryNode<'arena, 'data>>,
+    library_nodes: IndexMap<&'a str, &'a LibraryNode<'a, 'a>>,
 
     /// The API node if it exists.
-    api_node: Option<&'arena LibraryNode<'arena, 'data>>,
+    api_node: Option<&'a LibraryNode<'a, 'a>>,
 
     /// The symbol with external storage class.
-    external_symbols: IndexMap<&'data str, &'arena SymbolNode<'arena, 'data>>,
-
-    /// Graph arena allocator.
-    arena: &'arena LinkGraphArena,
+    external_symbols: IndexMap<&'a str, &'a SymbolNode<'a, 'a>>,
 }
 
-impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
-    pub(super) fn new(link_graph: LinkGraph<'arena, 'data>) -> BuiltLinkGraph<'arena, 'data> {
+impl<'a> BuiltLinkGraph<'a> {
+    pub(super) fn new(link_graph: LinkGraph<'a>) -> BuiltLinkGraph<'a> {
         // Partition the sections
-        let mut partitioned: BTreeMap<SectionCategory<'_>, Vec<&SectionNode<'arena, 'data>>> =
+        let mut partitioned: BTreeMap<SectionCategory<'_>, Vec<&SectionNode<'a, 'a>>> =
             BTreeMap::new();
 
         let mut gccmetadata_hashes = HashSet::new();
@@ -352,9 +352,10 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
                 // .text$<symbol> format.
                 let section_name = self
                     .arena
+                    .bump
                     .alloc_str(&format!(".text${}", import_name.as_str()));
 
-                let thunk_section = self.arena.alloc_with(|| {
+                let thunk_section = self.arena.bump.alloc_with(|| {
                     SectionNode::new(
                         &*section_name,
                         (ImageScn::CNT_CODE | ImageScn::MEM_EXECUTE | ImageScn::MEM_READ)
@@ -367,52 +368,47 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
 
                 // Add a definition edge from the symbol to the new thunk
                 // section
-                let definition_edge = self.arena.alloc_with(|| {
-                    Edge::new(
-                        symbol,
-                        thunk_section,
-                        DefinitionEdgeWeight::new(0, ComdatKind::Unknown),
-                    )
-                });
+                let definition_edge = self.arena.definitions.alloc(Edge::new(
+                    symbol,
+                    thunk_section,
+                    DefinitionEdgeWeight::new(0, ComdatKind::Unknown),
+                ));
 
                 symbol.definitions().push_back(definition_edge);
                 thunk_section.definitions().push_back(definition_edge);
 
                 // Add a new import symbol for the thunk definition
-                let thunk_import_symbol = self.arena.alloc_with(|| {
-                    SymbolNode::new(
-                        SymbolName::new(
-                            &*self
-                                .arena
-                                .alloc_str(&format!("__imp_{}", import_name.as_str())),
-                            self.machine == pe::IMAGE_FILE_MACHINE_I386,
-                        ),
-                        pe::IMAGE_SYM_CLASS_EXTERNAL,
-                        false,
-                        SymbolNodeType::Value(0),
-                    )
-                });
+                let thunk_import_symbol = self.arena.symbols.alloc(SymbolNode::new(
+                    SymbolName::new(
+                        &*self
+                            .arena
+                            .bump
+                            .alloc_str(&format!("__imp_{}", import_name.as_str())),
+                        self.machine == pe::IMAGE_FILE_MACHINE_I386,
+                    ),
+                    pe::IMAGE_SYM_CLASS_EXTERNAL,
+                    false,
+                    SymbolNodeType::Value(0),
+                ));
 
                 // Add a relocation from the thunk section to the thunk import
                 // symbol
-                let relocation_edge = self.arena.alloc_with(|| {
-                    Edge::new(
-                        thunk_section,
-                        thunk_import_symbol,
-                        match self.machine {
-                            pe::IMAGE_FILE_MACHINE_AMD64 => {
-                                RelocationEdgeWeight::new(2, IMAGE_REL_AMD64_REL32)
-                            }
-                            pe::IMAGE_FILE_MACHINE_I386 => {
-                                RelocationEdgeWeight::new(2, IMAGE_REL_I386_DIR32)
-                            }
-                            o => panic!(
-                                "unsupported machine for relocation thunks: '{}'",
-                                display_machine(o)
-                            ),
-                        },
-                    )
-                });
+                let relocation_edge = self.arena.relocs.alloc(Edge::new(
+                    thunk_section,
+                    thunk_import_symbol,
+                    match self.machine {
+                        pe::IMAGE_FILE_MACHINE_AMD64 => {
+                            RelocationEdgeWeight::new(2, IMAGE_REL_AMD64_REL32)
+                        }
+                        pe::IMAGE_FILE_MACHINE_I386 => {
+                            RelocationEdgeWeight::new(2, IMAGE_REL_I386_DIR32)
+                        }
+                        o => panic!(
+                            "unsupported machine for relocation thunks: '{}'",
+                            display_machine(o)
+                        ),
+                    },
+                ));
 
                 thunk_section.relocations().push_back(relocation_edge);
                 thunk_import_symbol.references().push_back(relocation_edge);
@@ -468,7 +464,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
                 }
             } else if selection == ComdatKind::Largest {
                 // Find the largest size and discard the rest.
-                let mut largest_section: Option<&'arena SectionNode<'arena, 'data>> = None;
+                let mut largest_section: Option<&'a SectionNode<'a, 'a>> = None;
 
                 for definition in leader.definitions() {
                     let section = definition.target();
@@ -513,7 +509,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
     }
 
     /// Creates the output sections without merging section groups
-    fn build_output_sections(&mut self) -> Vec<OutputSection<'arena, 'data>> {
+    fn build_output_sections(&mut self) -> Vec<OutputSection<'a, 'a>> {
         let section_count = self
             .section_nodes
             .values()
@@ -602,7 +598,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
             // Rename the section in case the .bss section was merged with the
             // .data section
             if name.group_name() != ".data" {
-                name = SectionName::from(&*self.arena.alloc_str(&format!(
+                name = SectionName::from(&*self.arena.bump.alloc_str(&format!(
                     ".data${}",
                     name.group_ordering().unwrap_or_default()
                 )));
@@ -688,7 +684,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
     }
 
     /// Creates the output sections and merges section groups
-    fn build_merged_output_sections(&mut self) -> Vec<OutputSection<'arena, 'data>> {
+    fn build_merged_output_sections(&mut self) -> Vec<OutputSection<'a, 'a>> {
         let section_count = self
             .section_nodes
             .values()
@@ -845,10 +841,7 @@ impl<'arena, 'data> BuiltLinkGraph<'arena, 'data> {
         self.allocate_commons();
     }
 
-    fn link_final(
-        self,
-        output_sections: Vec<OutputSection<'arena, 'data>>,
-    ) -> anyhow::Result<Vec<u8>> {
+    fn link_final(self, output_sections: Vec<OutputSection<'a, 'a>>) -> anyhow::Result<Vec<u8>> {
         OutputGraph::new(
             self.machine,
             output_sections,
