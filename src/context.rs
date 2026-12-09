@@ -145,7 +145,7 @@ bitflags::bitflags! {
     impl UniqueInputFlags: u8 {
         const OBJ_LIB = 1;
         const WHOLE_ARCHIVE = 1 << 1;
-        const FIND_STATIC = 2;
+        const FIND_STATIC = 1 << 2;
         const LIBRARY = 1 << 3;
     }
 }
