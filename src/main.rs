@@ -1,6 +1,7 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::BufWriter,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -15,13 +16,15 @@ use object::{
     coff::{CoffFile, CoffHeader, ImageSymbol},
     pe,
 };
+use os_str_bytes::OsStrBytesExt;
 use typed_arena::Arena;
 
 use crate::{
     archive::{LinkArchive, LinkArchiveMemberVariant},
     bofapi::ApiSymbols,
-    cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgVariant},
-    context::{FileBuffer, LinkContext, LinkerArena, display_machine},
+    cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgContext, InputArgVariant},
+    coff::InputCoffFile,
+    context::{LinkContext, LinkerArena, display_machine},
     directives::{LinkerDirective, parse_linker_directives},
     file_path::FilePath,
     graph::LinkGraph,
@@ -216,49 +219,53 @@ fn include_libenv_search_paths(args: &mut LinkContext) {
 fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow::Result<()> {
     match input_arg.variant {
         InputArgVariant::File(file_path) => {
-            let buffer = open_path(&ctx.arena.files, file_path)?;
+            let path = &*ctx.arena.os_strings.alloc(file_path.into_os_string());
+            let path = Path::new(path);
+            if !ctx.unique.insert_path(path, input_arg.context) {
+                return Ok(());
+            }
 
-            if object_is_archive(buffer.data.as_slice()) {
-                let archive = LinkArchive::parse(buffer.data.as_slice())
-                    .with_context(|| format!("cannot parse {}", buffer.path.display()))?;
+            let buffer = open_path(&ctx.arena.buffers, path)?;
+
+            if object_is_archive(buffer) {
+                let archive = LinkArchive::parse(buffer)
+                    .with_context(|| format!("cannot parse {}", path.display()))?;
 
                 if input_arg.context.in_whole_archive {
-                    read_archive_members(ctx, buffer.path.as_path(), archive)
-                        .with_context(|| format!("{}", buffer.path.display()))?;
-                } else if !ctx.lazy_archives.contains_key(buffer.path.as_path()) {
-                    ctx.lazy_archives.insert(buffer.path.as_path(), archive);
+                    read_archive_members(ctx, path, archive)
+                        .with_context(|| format!("{}", path.display()))?;
+                } else if !ctx.lazy_archives.contains_key(path) {
+                    ctx.lazy_archives.insert(path, archive);
                 }
             } else {
-                let coff: CoffFile = CoffFile::parse(buffer.data.as_slice())
-                    .with_context(|| format!("cannot parse {}", buffer.path.display()))?;
+                let coff: CoffFile = CoffFile::parse(buffer)
+                    .with_context(|| format!("cannot parse {}", path.display()))?;
 
-                let file_path = FilePath::new(buffer.path.as_path());
-                if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
-                    coff_entry.insert(coff);
-                }
+                let file_path = FilePath::new(path);
+                ctx.input_coffs.push(InputCoffFile::new(file_path, coff));
             }
         }
         InputArgVariant::Library(library_name) => {
-            let library_name = library_name.to_string_lossy().to_string();
-            if !ctx.opened_library_names.contains(&library_name) {
-                let buffer =
-                    find_library(&ctx.arena.files, &ctx.options.library_path, &library_name)
-                        .with_context(|| format!("unable to find library -l{library_name}"))?;
+            let name = &*ctx.arena.os_strings.alloc(library_name);
+            if !ctx.unique.insert_library(name, input_arg.context) {
+                return Ok(());
+            }
+            let (path, buffer) = find_library(&ctx.options.library_path, name)
+                .with_context(|| format!("unable to find library -l{}", name.display()))?;
+            let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+            let buffer = &*ctx.arena.buffers.alloc(buffer);
 
-                ctx.opened_library_names.insert(library_name);
+            if input_arg.context.in_whole_archive {
+                let archive = LinkArchive::parse(buffer)
+                    .with_context(|| format!("cannot parse {}", path.display()))?;
 
-                if input_arg.context.in_whole_archive {
-                    let archive = LinkArchive::parse(buffer.data.as_slice())
-                        .with_context(|| format!("cannot parse {}", buffer.path.display()))?;
+                read_archive_members(ctx, path, archive)
+                    .with_context(|| format!("{}", path.display()))?;
+            } else if !ctx.lazy_archives.contains_key(path) {
+                let archive = LinkArchive::parse(buffer)
+                    .with_context(|| format!("cannot parse {}", path.display()))?;
 
-                    read_archive_members(ctx, buffer.path.as_path(), archive)
-                        .with_context(|| format!("{}", buffer.path.display()))?;
-                } else if !ctx.lazy_archives.contains_key(buffer.path.as_path()) {
-                    let archive = LinkArchive::parse(buffer.data.as_slice())
-                        .with_context(|| format!("cannot parse {}", buffer.path.display()))?;
-
-                    ctx.lazy_archives.insert(buffer.path.as_path(), archive);
-                }
+                ctx.lazy_archives.insert(path, archive);
             }
         }
     }
@@ -275,9 +282,7 @@ fn read_archive_members<'a>(
         let (member_name, coff) = member?;
 
         let file_path = FilePath::new(path).with_member(member_name);
-        if let indexmap::map::Entry::Vacant(coff_entry) = ctx.input_coffs.entry(file_path) {
-            coff_entry.insert(coff);
-        }
+        ctx.input_coffs.push(InputCoffFile::new(file_path, coff));
     }
 
     Ok(())
@@ -291,8 +296,8 @@ fn object_is_archive(buffer: &[u8]) -> bool {
 
 fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
     let entry_symbol = ctx.options.entry.as_str();
-    for coff in ctx.input_coffs.values() {
-        for symbol in coff.symbols() {
+    for coff in &ctx.input_coffs {
+        for symbol in coff.file.symbols() {
             if symbol.is_global()
                 && symbol.is_definition()
                 && symbol.name().is_ok_and(|name| name == entry_symbol)
@@ -316,26 +321,23 @@ fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
                 return;
             };
             let file_path = FilePath::new(*archive_path).with_member(member_name);
-            ctx.input_coffs.insert(file_path, coff_member);
+            ctx.input_coffs
+                .push(InputCoffFile::new(file_path, coff_member));
             return;
         }
     }
 }
 
-fn open_path(arena: &Arena<FileBuffer>, path: PathBuf) -> anyhow::Result<&FileBuffer> {
-    let buffer = std::fs::read(&path).with_context(|| format!("cannot open {}", path.display()))?;
-    Ok(arena.alloc(FileBuffer { path, data: buffer }))
+fn open_path<'a>(buffers: &'a Arena<Vec<u8>>, path: &Path) -> anyhow::Result<&'a [u8]> {
+    let buffer = std::fs::read(path).with_context(|| format!("cannot open {}", path.display()))?;
+    Ok(buffers.alloc(buffer))
 }
 
-fn find_library<'a>(
-    arena: &'a Arena<FileBuffer>,
-    search_paths: &[PathBuf],
-    name: &str,
-) -> Option<&'a FileBuffer> {
-    let try_open_path = |path: PathBuf| -> Option<&'a FileBuffer> {
+fn find_library(search_paths: &[PathBuf], name: &OsStr) -> Option<(PathBuf, Vec<u8>)> {
+    let try_open_path = |path: PathBuf| -> Option<(PathBuf, Vec<u8>)> {
         std::fs::read(&path)
             .inspect_err(|e| log::debug!("attempt to open {} failed: {e}", path.display()))
-            .map(|data| &*arena.alloc(FileBuffer { path, data }))
+            .map(|buffer| (path, buffer))
             .ok()
     };
 
@@ -355,7 +357,7 @@ fn find_library<'a>(
 
         search_paths.iter().find_map(|search_path| {
             patterns.into_iter().find_map(|(prefix, name, ext)| {
-                let filename = format!("{prefix}{name}{ext}");
+                let filename = format!("{prefix}{}{ext}", name.to_string_lossy());
                 try_open_path(search_path.join(filename))
             })
         })
@@ -366,8 +368,8 @@ fn identify_target_architecture(ctx: &LinkContext) -> u16 {
     if let Some(machine) = ctx.options.machine {
         return machine.into();
     }
-    for coff in ctx.input_coffs.values() {
-        let machine = coff.coff_header().machine();
+    for coff in &ctx.input_coffs {
+        let machine = coff.file.coff_header().machine();
         if machine != pe::IMAGE_FILE_MACHINE_UNKNOWN {
             return machine;
         }
@@ -377,39 +379,43 @@ fn identify_target_architecture(ctx: &LinkContext) -> u16 {
 
 fn read_api_symbols<'a>(ctx: &mut LinkContext<'a>, machine: u16) -> anyhow::Result<()> {
     ctx.api_symbols = if let Some(custom_api) = open_custom_api(ctx) {
-        let custom_api = custom_api?;
-        let api_archive = LinkArchive::parse(custom_api.data.as_slice())
-            .with_context(|| format!("cannot parse {}", custom_api.path.display()))?;
-        ApiSymbols::new(custom_api.path.as_path(), api_archive)
-            .with_context(|| format!("{}", custom_api.path.display()))?
+        let (path, buffer) = custom_api?;
+        let api_archive = LinkArchive::parse(buffer)
+            .with_context(|| format!("cannot parse {}", path.display()))?;
+        ApiSymbols::new(path, api_archive).with_context(|| format!("{}", path.display()))?
     } else {
         ApiSymbols::beacon(&ctx.arena.bump, machine)
     };
     Ok(())
 }
 
-fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<&'a FileBuffer>> {
+fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a Path, &'a [u8])>> {
     ctx.options.custom_api.as_ref().map(|custom_api| {
         std::fs::read(custom_api)
             .map(|data| {
-                &*ctx.arena.files.alloc(FileBuffer {
-                    path: Path::new(custom_api).normalize_lexically_cpp(),
-                    data,
-                })
+                let path = PathBuf::from(custom_api).normalize_lexically_cpp();
+                let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+                let buffer = &*ctx.arena.buffers.alloc(data);
+                (path, buffer.as_slice())
             })
             .or_else(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    let custom_api = custom_api.to_string_lossy();
-                    let found = find_library(
-                        &ctx.arena.files,
-                        &ctx.options.library_path,
-                        custom_api.as_ref(),
-                    )
-                    .with_context(|| {
-                        format!("unable to find --custom-api: {}", custom_api.as_ref())
-                    })?;
-                    ctx.opened_library_names.insert(custom_api.to_string());
-                    return Ok(found);
+                    let found = find_library(&ctx.options.library_path, custom_api.as_ref())
+                        .with_context(|| {
+                            format!("unable to find --custom-api: {}", custom_api.display())
+                        })?;
+                    let (path, buffer) = found;
+                    let name = &*ctx.arena.os_strings.alloc(custom_api.to_owned());
+                    ctx.unique.insert_library(
+                        name,
+                        InputArgContext {
+                            in_lib: false,
+                            in_static: false,
+                            in_whole_archive: false,
+                        },
+                    );
+                    let path = &*ctx.arena.os_strings.alloc(path.into_os_string());
+                    return Ok((Path::new(path), &*ctx.arena.buffers.alloc(buffer)));
                 }
                 Err(anyhow!("cannot open {}: {e}", custom_api.display()))
             })
@@ -426,7 +432,8 @@ fn alloc_link_graph<'a>(ctx: &LinkContext<'a>, machine: u16) -> LinkGraph<'a> {
     let mut max_symbols = 0;
     let mut max_sections = 0;
 
-    for coff in ctx.input_coffs.values() {
+    for coff in &ctx.input_coffs {
+        let coff = &coff.file;
         coffs += 1;
         let section_count = coff.coff_symbol_table().len();
         max_sections = max_sections.max(section_count);
@@ -469,8 +476,9 @@ fn alloc_link_graph<'a>(ctx: &LinkContext<'a>, machine: u16) -> LinkGraph<'a> {
 
 fn add_coff_inputs<'a>(ctx: &mut LinkContext<'a>, graph: &mut LinkGraph<'a>) {
     let coffs = std::mem::take(&mut ctx.input_coffs);
-    for (path, coff) in coffs {
-        if let Err(e) = add_coff_file(ctx, graph, path, coff) {
+    for coff in coffs {
+        let InputCoffFile { path, file } = coff;
+        if let Err(e) = add_coff_file(ctx, graph, path, file) {
             error!("{e:#}");
         }
     }
@@ -488,20 +496,37 @@ fn add_coff_file<'a>(
         let LinkerDirective::Defaultlib(defaultlib) = directive else {
             continue;
         };
-        let defaultlib = defaultlib.to_str_lossy();
-        if ctx.opened_library_names.contains(defaultlib.as_ref()) {
+        let defaultlib = match defaultlib.to_os_str_lossy() {
+            Cow::Borrowed(v) => v,
+            Cow::Owned(v) => ctx.arena.os_strings.alloc(v).as_os_str(),
+        };
+        if !ctx.unique.insert_library(
+            defaultlib,
+            InputArgContext {
+                in_static: false,
+                in_whole_archive: false,
+                in_lib: false,
+            },
+        ) {
             continue;
         }
-        let buffer = find_library(&ctx.arena.files, &ctx.options.library_path, &defaultlib)
-            .with_context(|| format!("{}: unable to find library {defaultlib}", path.display()))?;
-        ctx.opened_library_names.insert(defaultlib.to_string());
-        if ctx.lazy_archives.contains_key(buffer.path.as_path()) {
-            continue;
-        }
-        let archive = LinkArchive::parse(buffer.data.as_slice()).with_context(|| {
-            format!("{}: cannot parse {}", path.display(), buffer.path.display())
+
+        let buffer = find_library(&ctx.options.library_path, defaultlib).with_context(|| {
+            format!(
+                "{}: unable to find library {}",
+                path.display(),
+                defaultlib.display()
+            )
         })?;
-        ctx.lazy_archives.insert(buffer.path.as_path(), archive);
+        let (path, buffer) = buffer;
+        let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+        if ctx.lazy_archives.contains_key(path) {
+            continue;
+        }
+        let buffer = ctx.arena.buffers.alloc(buffer);
+        let archive = LinkArchive::parse(buffer.as_slice())
+            .with_context(|| format!("{}: cannot parse {}", path.display(), path.display()))?;
+        ctx.lazy_archives.insert(path, archive);
     }
 
     graph.add_coff(path, &coff)

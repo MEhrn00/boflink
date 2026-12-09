@@ -1,19 +1,20 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
-    path::{Path, PathBuf},
+    ffi::{OsStr, OsString},
+    path::Path,
 };
 
 use bumpalo::Bump;
 use indexmap::{IndexMap, IndexSet};
-use object::{coff::CoffFile, pe};
+use object::pe;
 use typed_arena::Arena;
 
 use crate::{
     archive::LinkArchive,
     bofapi::ApiSymbols,
-    cli::CliOptions,
-    file_path::FilePath,
+    cli::{CliOptions, InputArgContext},
+    coff::InputCoffFile,
     graph::{
         edge::{AssociativeEdge, DefinitionEdge, ImportEdge, RelocationEdge, WeakDefaultEdge},
         node::{CoffNode, LibraryNode, SectionNode, SymbolNode},
@@ -28,11 +29,11 @@ pub struct LinkContext<'a> {
     /// Command line options
     pub options: CliOptions,
 
-    /// The names of opened link libraries
-    pub opened_library_names: HashSet<String>,
+    /// Unique inputs
+    pub unique: UniqueInputSet<'a>,
 
     /// Parsed COFF inputs
-    pub input_coffs: IndexMap<FilePath<'a>, CoffFile<'a>>,
+    pub input_coffs: Vec<InputCoffFile<'a>>,
 
     /// Parsed lazily loaded archives
     pub lazy_archives: IndexMap<&'a Path, LinkArchive<'a>>,
@@ -49,8 +50,8 @@ impl<'a> LinkContext<'a> {
         Self {
             arena,
             options,
-            opened_library_names: HashSet::new(),
-            input_coffs: IndexMap::new(),
+            unique: UniqueInputSet::new(),
+            input_coffs: Vec::new(),
             lazy_archives: IndexMap::new(),
             api_symbols: ApiSymbols::default(),
             unresolved_symbols: IndexSet::new(),
@@ -63,8 +64,11 @@ pub struct LinkerArena<'a> {
     /// Bump allocator for holding dropless data
     pub bump: Bump,
 
-    /// Arena containing opened files from disk
-    pub files: Arena<FileBuffer>,
+    /// Arena for already allocated data buffers
+    pub buffers: Arena<Vec<u8>>,
+
+    /// Arena containing save OsStrings
+    pub os_strings: Arena<OsString>,
 
     /// Arena for section nodes
     pub sections: Arena<SectionNode<'a, 'a>>,
@@ -94,9 +98,85 @@ pub struct LinkerArena<'a> {
     pub imports: Arena<ImportEdge<'a, 'a>>,
 }
 
-pub struct FileBuffer {
-    pub path: PathBuf,
-    pub data: Vec<u8>,
+/// Unique inputs handled during parsing.
+#[derive(Default)]
+pub struct UniqueInputSet<'a>(HashSet<UniqueInput<'a>>);
+
+impl<'a> UniqueInputSet<'a> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert_path(&mut self, path: &'a Path, arg: InputArgContext) -> bool {
+        self.insert(path.as_os_str(), arg, false)
+    }
+
+    pub fn insert_library(&mut self, name: &'a OsStr, arg: InputArgContext) -> bool {
+        self.insert(name, arg, true)
+    }
+
+    fn insert(&mut self, name: &'a OsStr, arg: InputArgContext, library: bool) -> bool {
+        let flags = UniqueInputFlags::builder()
+            .static_(arg.in_static)
+            .whole_archive(arg.in_whole_archive)
+            .obj_lib(arg.in_lib)
+            .library(library)
+            .finish();
+        self.0.insert(UniqueInput { name, flags })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct UniqueInput<'a> {
+    name: &'a OsStr,
+    flags: UniqueInputFlags,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct UniqueInputFlags(u8);
+
+impl UniqueInputFlags {
+    fn builder() -> UniqueInputFlagsBuilder {
+        UniqueInputFlagsBuilder(Self::empty())
+    }
+}
+
+bitflags::bitflags! {
+    impl UniqueInputFlags: u8 {
+        const OBJ_LIB = 1;
+        const WHOLE_ARCHIVE = 1 << 1;
+        const FIND_STATIC = 2;
+        const LIBRARY = 1 << 3;
+    }
+}
+
+struct UniqueInputFlagsBuilder(UniqueInputFlags);
+
+impl UniqueInputFlagsBuilder {
+    fn static_(self, in_static: bool) -> Self {
+        self.set_field(UniqueInputFlags::FIND_STATIC, in_static)
+    }
+
+    fn whole_archive(self, in_whole_archive: bool) -> Self {
+        self.set_field(UniqueInputFlags::WHOLE_ARCHIVE, in_whole_archive)
+    }
+
+    fn obj_lib(self, in_lib: bool) -> Self {
+        self.set_field(UniqueInputFlags::OBJ_LIB, in_lib)
+    }
+
+    fn library(self, value: bool) -> Self {
+        self.set_field(UniqueInputFlags::LIBRARY, value)
+    }
+
+    fn set_field(mut self, field: UniqueInputFlags, value: bool) -> Self {
+        self.0.set(field, value);
+        self
+    }
+
+    fn finish(self) -> UniqueInputFlags {
+        self.0
+    }
 }
 
 pub fn display_machine(machine: u16) -> Cow<'static, str> {

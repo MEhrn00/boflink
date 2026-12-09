@@ -1,7 +1,23 @@
 use std::str::Utf8Error;
 
 use anyhow::{Context, bail};
-use object::pe::{self, IMAGE_FILE_MACHINE_UNKNOWN};
+use object::{
+    coff::CoffFile,
+    pe::{self, IMAGE_FILE_MACHINE_UNKNOWN},
+};
+
+use crate::file_path::FilePath;
+
+pub struct InputCoffFile<'a> {
+    pub path: FilePath<'a>,
+    pub file: CoffFile<'a>,
+}
+
+impl<'a> InputCoffFile<'a> {
+    pub fn new(path: FilePath<'a>, file: CoffFile<'a>) -> Self {
+        Self { path, file }
+    }
+}
 
 /// An exported name from a DLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
