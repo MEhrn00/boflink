@@ -14,7 +14,6 @@ description = """
 Linker for Beacon Object Files.
 """
 readme = "README.md"
-homepage = "https://github.com/MEhrn00/boflink"
 repository = "https://github.com/MEhrn00/boflink"
 license = "BSD-3-Clause"
 publish = false
@@ -43,9 +42,7 @@ default-features = false
 features = ["read_core", "write_core", "archive", "coff"]
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-  "Win32_System_Diagnostics_Debug",
-] }
+windows = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
 [dev-dependencies]
 assert_cmd = "2.1.2"
