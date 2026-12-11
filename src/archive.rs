@@ -15,10 +15,16 @@ use object::{
 
 use std::ffi::CStr;
 
-use crate::coff::{ImportFile, ImportName, ImportType, arch_to_machine, object_is_import_file};
+use crate::{
+    coff::{ImportFile, ImportName, ImportType, arch_to_machine, object_is_import_file},
+    file_path::FilePath,
+};
 
 /// A parsed archive file for linking.
 pub struct LinkArchive<'a> {
+    /// The archive file path
+    path: &'a Path,
+
     /// The parsed archive file
     archive_file: ArchiveFile<'a>,
 
@@ -34,15 +40,20 @@ pub struct LinkArchive<'a> {
 }
 
 impl<'a> LinkArchive<'a> {
-    /// Parses the data.
-    pub fn parse(data: &'a [u8]) -> anyhow::Result<LinkArchive<'a>> {
-        let archive_file = ArchiveFile::parse(data)?;
+    /// Returns a [`FilePath`] for this archive.
+    pub fn file_path(&self) -> FilePath<'a> {
+        FilePath::new(self.path)
+    }
 
-        if archive_file.is_thin() {
+    /// Parses the data.
+    pub fn parse(path: &'a Path, data: &'a [u8]) -> anyhow::Result<LinkArchive<'a>> {
+        let file = ArchiveFile::parse(data)?;
+
+        if file.is_thin() {
             bail!("thin archives are not supported");
         }
 
-        let symbols = archive_file
+        let symbols = file
             .symbols()?
             .context("archive is missing a symbol table")?;
         let symbol_count = symbols
@@ -51,7 +62,8 @@ impl<'a> LinkArchive<'a> {
             .unwrap_or_else(|| symbols.clone().count());
 
         Ok(Self {
-            archive_file,
+            path,
+            archive_file: file,
             symbol_cache: RefCell::new(CachedSymbolMap {
                 cache: IndexMap::with_capacity(symbol_count),
                 iter: Some(symbols),

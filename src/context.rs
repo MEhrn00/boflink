@@ -6,7 +6,7 @@ use std::{
 };
 
 use bumpalo::Bump;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexSet;
 use object::pe;
 use typed_arena::Arena;
 
@@ -36,7 +36,7 @@ pub struct LinkContext<'a> {
     pub input_coffs: Vec<InputCoffFile<'a>>,
 
     /// Parsed lazily loaded archives
-    pub lazy_archives: IndexMap<&'a Path, LinkArchive<'a>>,
+    pub lazy_archives: Vec<LinkArchive<'a>>,
 
     /// Symbols for the BOF API
     pub api_symbols: ApiSymbols<'a>,
@@ -52,7 +52,7 @@ impl<'a> LinkContext<'a> {
             options,
             unique: UniqueInputSet::new(),
             input_coffs: Vec::new(),
-            lazy_archives: IndexMap::new(),
+            lazy_archives: Vec::new(),
             api_symbols: ApiSymbols::default(),
             unresolved_symbols: IndexSet::new(),
         }

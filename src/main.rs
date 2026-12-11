@@ -228,14 +228,14 @@ fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow:
             let buffer = open_path(&ctx.arena.buffers, path)?;
 
             if object_is_archive(buffer) {
-                let archive = LinkArchive::parse(buffer)
+                let archive = LinkArchive::parse(path, buffer)
                     .with_context(|| format!("cannot parse {}", path.display()))?;
 
                 if input_arg.context.in_whole_archive {
                     read_archive_members(ctx, path, archive)
                         .with_context(|| format!("{}", path.display()))?;
-                } else if !ctx.lazy_archives.contains_key(path) {
-                    ctx.lazy_archives.insert(path, archive);
+                } else {
+                    ctx.lazy_archives.push(archive);
                 }
             } else {
                 let coff: CoffFile = CoffFile::parse(buffer)
@@ -256,16 +256,16 @@ fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow:
             let buffer = &*ctx.arena.buffers.alloc(buffer);
 
             if input_arg.context.in_whole_archive {
-                let archive = LinkArchive::parse(buffer)
+                let archive = LinkArchive::parse(path, buffer)
                     .with_context(|| format!("cannot parse {}", path.display()))?;
 
                 read_archive_members(ctx, path, archive)
                     .with_context(|| format!("{}", path.display()))?;
-            } else if !ctx.lazy_archives.contains_key(path) {
-                let archive = LinkArchive::parse(buffer)
+            } else {
+                let archive = LinkArchive::parse(path, buffer)
                     .with_context(|| format!("cannot parse {}", path.display()))?;
 
-                ctx.lazy_archives.insert(path, archive);
+                ctx.lazy_archives.push(archive);
             }
         }
     }
@@ -307,7 +307,7 @@ fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
         }
     }
 
-    for (archive_path, archive) in &ctx.lazy_archives {
+    for archive in &ctx.lazy_archives {
         for symbol in archive.symbols() {
             let Ok(symbol) = symbol else {
                 return;
@@ -320,7 +320,7 @@ fn ensure_entrypoint<'a>(ctx: &mut LinkContext<'a>) {
             else {
                 return;
             };
-            let file_path = FilePath::new(*archive_path).with_member(member_name);
+            let file_path = archive.file_path().with_member(member_name);
             ctx.input_coffs
                 .push(InputCoffFile::new(file_path, coff_member));
             return;
@@ -380,7 +380,7 @@ fn identify_target_architecture(ctx: &LinkContext) -> u16 {
 fn read_api_symbols<'a>(ctx: &mut LinkContext<'a>, machine: u16) -> anyhow::Result<()> {
     ctx.api_symbols = if let Some(custom_api) = open_custom_api(ctx) {
         let (path, buffer) = custom_api?;
-        let api_archive = LinkArchive::parse(buffer)
+        let api_archive = LinkArchive::parse(path, buffer)
             .with_context(|| format!("cannot parse {}", path.display()))?;
         ApiSymbols::new(path, api_archive).with_context(|| format!("{}", path.display()))?
     } else {
@@ -520,13 +520,10 @@ fn add_coff_file<'a>(
         })?;
         let (path, buffer) = buffer;
         let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
-        if ctx.lazy_archives.contains_key(path) {
-            continue;
-        }
         let buffer = ctx.arena.buffers.alloc(buffer);
-        let archive = LinkArchive::parse(buffer.as_slice())
+        let archive = LinkArchive::parse(path, buffer.as_slice())
             .with_context(|| format!("{}: cannot parse {}", path.display(), path.display()))?;
-        ctx.lazy_archives.insert(path, archive);
+        ctx.lazy_archives.push(archive);
     }
 
     graph.add_coff(path, &coff)
@@ -591,8 +588,8 @@ fn resolve_symbol_from<'a>(
     symbol_name: &'a str,
     archive_index: usize,
 ) -> anyhow::Result<bool> {
-    let (library_path, library) = ctx.lazy_archives.get_index(archive_index).unwrap();
-    let Some((member_name, member)) = library.extract_symbol(symbol_name)? else {
+    let archive = &ctx.lazy_archives[archive_index];
+    let Some((member_name, member)) = archive.extract_symbol(symbol_name)? else {
         return Ok(false);
     };
 
@@ -601,7 +598,7 @@ fn resolve_symbol_from<'a>(
             add_coff_file(
                 ctx,
                 graph,
-                FilePath::new(*library_path).with_member(member_name),
+                archive.file_path().with_member(member_name),
                 coff,
             )?;
         }
