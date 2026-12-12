@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- `--force-bof-suffix` option to ensure output file includes a `.bof` extension in the name. (28aa0ae)
+- `--[push|pop]-state` options for saving and restoring positional significant option state.
+  Behavior follows the existing flags present in MinGW ld and LLVM lld. (cb4a093)
+- `--B[static|dynamic]` options for controlling library search behavior. These options
+  are for handling the `--static` option passed in GCC/Clang. (0728d59)
+- `--trace` option for printing out the paths of input files. (af819dd)
+
+### Changed
+
+- Install script no longer creates `~/.local/libexec/boflink/ld` symlink. This symlink is
+  no longer needed. (d318ee8)
+- Install script sets up `ld.boflink` symlink for usage with `clang -fuse-ld=boflink ...`. (d318ee8)
+
 ## [0.6.3] - 2026-06-16
 
 ### Added
@@ -148,7 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial release
 
-[unreleased]: https://github.com/MEhrn00/boflink/compare/v0.6.3...HEAD
+[unreleased]: https://github.com/MEhrn00/boflink/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/MEhrn00/boflink/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/MEhrn00/boflink/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/MEhrn00/boflink/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/MEhrn00/boflink/compare/v0.6.0...v0.6.1

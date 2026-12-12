@@ -6,7 +6,7 @@ windows = "0.101.0"
 
 [package]
 name = "boflink"
-version = "0.6.4-dev"
+version = "0.7.0"
 authors = ["Matt Ehrnschwender <matthewe2020@gmail.com>"]
 edition = "2024"
 rust-version = "1.91"
