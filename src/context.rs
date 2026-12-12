@@ -3,7 +3,7 @@ use std::{
     collections::HashSet,
     env,
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use boflink_stdext::path::PathExt;
@@ -15,7 +15,7 @@ use typed_arena::Arena;
 use crate::{
     archive::LinkArchive,
     bofapi::ApiSymbols,
-    cli::CliOptions,
+    cli::{CliOptions, Emulation},
     coff::InputCoffFile,
     file_search::FileSearcher,
     graph::{
@@ -29,8 +29,8 @@ pub struct LinkContext<'a> {
     /// Arenas for holding string data
     pub arena: &'a LinkerArena<'a>,
 
-    /// Command line options
-    pub options: CliOptions,
+    /// Link options
+    pub options: LinkOptions,
 
     /// Unique inputs
     pub unique: UniqueInputSet<'a>,
@@ -52,11 +52,11 @@ pub struct LinkContext<'a> {
 }
 
 impl<'a> LinkContext<'a> {
-    pub fn new(arena: &'a LinkerArena<'a>, mut options: CliOptions) -> Self {
-        let searcher = make_searcher(&mut options);
+    pub fn new(arena: &'a LinkerArena<'a>, options: &mut CliOptions) -> Self {
+        let searcher = make_searcher(options);
         Self {
             arena,
-            options,
+            options: LinkOptions::new(options),
             searcher,
             unique: UniqueInputSet::new(),
             input_coffs: Vec::new(),
@@ -104,6 +104,47 @@ pub struct LinkerArena<'a> {
 
     /// Arena for import edges
     pub imports: Arena<ImportEdge<'a, 'a>>,
+}
+
+/// Link-specific options from the command line
+pub struct LinkOptions {
+    pub custom_api: Option<OsString>,
+    pub dump_link_graph: Option<PathBuf>,
+    pub entry: String,
+    pub merge_groups: bool,
+    pub gc_sections: bool,
+    pub ignore_unresolved_symbol: Vec<String>,
+    pub machine: Option<Emulation>,
+    pub merge_bss: bool,
+    pub print_gc_sections: bool,
+    pub require_defined: Vec<String>,
+    pub warn_unresolved_symbols: bool,
+}
+
+impl LinkOptions {
+    pub fn new(options: &mut CliOptions) -> Self {
+        Self {
+            custom_api: options.custom_api.take(),
+            dump_link_graph: options.dump_link_graph.take(),
+            entry: std::mem::take(&mut options.entry),
+            merge_groups: options.merge_groups,
+            gc_sections: options.gc_sections,
+            ignore_unresolved_symbol: std::mem::take(&mut options.ignore_unresolved_symbol)
+                .into_iter()
+                .collect::<IndexSet<_>>()
+                .into_iter()
+                .collect::<_>(),
+            machine: options.machine,
+            merge_bss: options.merge_bss,
+            print_gc_sections: options.print_gc_sections,
+            require_defined: std::mem::take(&mut options.require_defined)
+                .into_iter()
+                .collect::<IndexSet<_>>()
+                .into_iter()
+                .collect::<_>(),
+            warn_unresolved_symbols: options.warn_unresolved_symbols,
+        }
+    }
 }
 
 bitflags::bitflags! {

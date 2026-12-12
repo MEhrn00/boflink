@@ -113,7 +113,7 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
     let positional_args = std::mem::take(&mut cli.positional);
 
     let arena = LinkerArena::default();
-    let mut ctx = LinkContext::new(&arena, cli.options);
+    let mut ctx = LinkContext::new(&arena, &mut cli.options);
 
     // Process the input files
     read_positional_args(&mut ctx, positional_args)?;
@@ -195,15 +195,15 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
         graph.link()?
     };
 
-    let output = &mut ctx.options.output;
-    if ctx.options.force_bof_suffix
+    let output = &mut cli.options.output;
+    if cli.options.force_bof_suffix
         && output
             .extension()
             .is_none_or(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll"))
     {
         output.set_extension("bof");
     }
-    std::fs::write(&ctx.options.output, built).context("cannot write output file")?;
+    std::fs::write(&cli.options.output, built).context("cannot write output file")?;
     Ok(())
 }
 
