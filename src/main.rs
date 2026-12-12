@@ -24,7 +24,7 @@ use crate::{
     bofapi::ApiSymbols,
     cli::{
         CARGO_PKG_NAME, Cli, ColorChoice,
-        PositionalArg::{self, Library, NoWholeArchive, Value, WholeArchive},
+        PositionalArg::{self, Library, NoWholeArchive, PopState, PushState, Value, WholeArchive},
     },
     coff::InputCoffFile,
     context::{InputFlags, LinkContext, LinkerArena, display_machine},
@@ -220,8 +220,18 @@ fn read_positional_args<'a>(
     args: Vec<PositionalArg>,
 ) -> anyhow::Result<()> {
     let mut flags = InputFlags::empty();
+    let mut stack = Vec::new();
+
     for arg in args {
         match arg {
+            PopState => {
+                flags = stack
+                    .pop()
+                    .ok_or_else(|| anyhow!("--pop-state missing previous --push-state"))?;
+            }
+            PushState => {
+                stack.push(flags);
+            }
             WholeArchive | NoWholeArchive => {
                 flags.set(InputFlags::WHOLE_ARCHIVE, matches!(arg, WholeArchive));
             }

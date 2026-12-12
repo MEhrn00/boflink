@@ -57,9 +57,11 @@ fn render_help(include_ignored: bool) -> String {
   --mingw32                  Query i686-w64-mingw32-gcc for its list of library search paths (deprecated)
   -o <file>, --output=<file>
                              Path to write the output file [default: a.bof]
+  --pop-state                Restore previously saved state of positional significant options
   --print-gcc-specs          Print out a GCC spec file for using boflink with GCC
   --print-gc-sections        Print sections discarded during '--gc-sections'
   --print-timing             Print timing information
+  --push-state               Save the current state of positional significant options
   --require-defined=<symbol>
                              Ensure <symbol> is defined in the final output
   --sysroot=<dir>            Set the sysroot path
@@ -266,6 +268,12 @@ impl Cli {
 /// Command line positional argument types
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PositionalArg {
+    /// --pop-state
+    PopState,
+
+    /// --push-state
+    PushState,
+
     /// --whole-archive
     WholeArchive,
 
@@ -294,6 +302,10 @@ impl PositionalArg {
             && !name.is_empty()
         {
             PositionalArg::Library(name.to_owned())
+        } else if long_opt("pop-state") {
+            PositionalArg::PopState
+        } else if long_opt("push-state") {
+            PositionalArg::PushState
         } else if long_opt("whole-archive") {
             PositionalArg::WholeArchive
         } else if long_opt("no-whole-archive") {
