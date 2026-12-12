@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     io::BufWriter,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -16,7 +16,6 @@ use object::{
     coff::{CoffFile, CoffHeader, ImageSymbol},
     pe,
 };
-use os_str_bytes::OsStrBytesExt;
 use typed_arena::Arena;
 
 use crate::{
@@ -30,6 +29,7 @@ use crate::{
     context::{InputFlags, LinkContext, LinkerArena, display_machine},
     directives::{LinkerDirective, parse_linker_directives},
     file_path::FilePath,
+    file_search::FoundFile,
     graph::LinkGraph,
     linker::check_errored,
 };
@@ -41,6 +41,7 @@ mod coff;
 mod context;
 mod directives;
 mod file_path;
+mod file_search;
 mod graph;
 mod linker;
 mod logging;
@@ -242,7 +243,9 @@ fn read_positional_args<'a>(
                 }
 
                 let mut read_library = || {
-                    let (path, buffer) = find_library(&ctx.options.library_path, name)
+                    let FoundFile { path, buffer } = ctx
+                        .searcher
+                        .find_dynamic_library(name, 0)
                         .with_context(|| format!("unable to find library -l{}", name.display()))?;
                     let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
                     let buffer = &*ctx.arena.buffers.alloc(buffer);
@@ -366,37 +369,6 @@ fn open_path<'a>(buffers: &'a Arena<Vec<u8>>, path: &Path) -> anyhow::Result<&'a
     Ok(buffers.alloc(buffer))
 }
 
-fn find_library(search_paths: &[PathBuf], name: &OsStr) -> Option<(PathBuf, Vec<u8>)> {
-    let try_open_path = |path: PathBuf| -> Option<(PathBuf, Vec<u8>)> {
-        std::fs::read(&path)
-            .inspect_err(|e| log::debug!("attempt to open {} failed: {e}", path.display()))
-            .map(|buffer| (path, buffer))
-            .ok()
-    };
-
-    if let Some(filename) = name.strip_prefix(':') {
-        search_paths
-            .iter()
-            .find_map(|search_path| try_open_path(search_path.join(filename)))
-    } else {
-        let patterns = [
-            ("lib", name, ".dll.a"),
-            ("", name, ".dll.a"),
-            ("lib", name, ".a"),
-            ("", name, ".lib"),
-            ("lib", name, ".lib"),
-            ("", name, ".a"),
-        ];
-
-        search_paths.iter().find_map(|search_path| {
-            patterns.into_iter().find_map(|(prefix, name, ext)| {
-                let filename = format!("{prefix}{}{ext}", name.to_string_lossy());
-                try_open_path(search_path.join(filename))
-            })
-        })
-    }
-}
-
 fn identify_target_architecture(ctx: &LinkContext) -> u16 {
     if let Some(machine) = ctx.options.machine {
         return machine.into();
@@ -433,11 +405,12 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
             })
             .or_else(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    let found = find_library(&ctx.options.library_path, custom_api.as_ref())
+                    let FoundFile { path, buffer } = ctx
+                        .searcher
+                        .find_dynamic_library(custom_api.as_ref(), 0)
                         .with_context(|| {
                             format!("unable to find --custom-api: {}", custom_api.display())
                         })?;
-                    let (path, buffer) = found;
                     let name = &*ctx.arena.os_strings.alloc(custom_api.to_owned());
                     ctx.unique.insert_library(name, InputFlags::empty());
                     let path = &*ctx.arena.os_strings.alloc(path.into_os_string());
@@ -530,14 +503,16 @@ fn add_coff_file<'a>(
             continue;
         }
 
-        let buffer = find_library(&ctx.options.library_path, defaultlib).with_context(|| {
-            format!(
-                "{}: unable to find library {}",
-                path.display(),
-                defaultlib.display()
-            )
-        })?;
-        let (path, buffer) = buffer;
+        let FoundFile { path, buffer } = ctx
+            .searcher
+            .find_dynamic_library(defaultlib, 0)
+            .with_context(|| {
+                format!(
+                    "{}: unable to find library {}",
+                    path.display(),
+                    defaultlib.display()
+                )
+            })?;
         let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
         let buffer = ctx.arena.buffers.alloc(buffer);
         let archive = LinkArchive::parse(path, buffer.as_slice())

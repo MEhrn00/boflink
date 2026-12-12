@@ -1,10 +1,12 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
+    env,
     ffi::{OsStr, OsString},
     path::Path,
 };
 
+use boflink_stdext::path::PathExt;
 use bumpalo::Bump;
 use indexmap::IndexSet;
 use object::pe;
@@ -15,6 +17,7 @@ use crate::{
     bofapi::ApiSymbols,
     cli::CliOptions,
     coff::InputCoffFile,
+    file_search::FileSearcher,
     graph::{
         edge::{AssociativeEdge, DefinitionEdge, ImportEdge, RelocationEdge, WeakDefaultEdge},
         node::{CoffNode, LibraryNode, SectionNode, SymbolNode},
@@ -32,6 +35,9 @@ pub struct LinkContext<'a> {
     /// Unique inputs
     pub unique: UniqueInputSet<'a>,
 
+    /// File searcher
+    pub searcher: FileSearcher,
+
     /// Parsed COFF inputs
     pub input_coffs: Vec<InputCoffFile<'a>>,
 
@@ -46,10 +52,12 @@ pub struct LinkContext<'a> {
 }
 
 impl<'a> LinkContext<'a> {
-    pub fn new(arena: &'a LinkerArena<'a>, options: CliOptions) -> Self {
+    pub fn new(arena: &'a LinkerArena<'a>, mut options: CliOptions) -> Self {
+        let searcher = make_searcher(&mut options);
         Self {
             arena,
             options,
+            searcher,
             unique: UniqueInputSet::new(),
             input_coffs: Vec::new(),
             lazy_archives: Vec::new(),
@@ -171,6 +179,20 @@ impl From<InputFlags> for UniqueInputFlags {
     fn from(value: InputFlags) -> Self {
         Self(value.bits())
     }
+}
+
+fn make_searcher(options: &mut CliOptions) -> FileSearcher {
+    let sysroot = options.sysroot.take().unwrap_or_default();
+    let cli_paths = std::mem::take(&mut options.library_path)
+        .into_iter()
+        .map(|path| path.normalize_lexically_cpp());
+
+    let lib_env = cfg!(windows).then_some(env::var_os("LIB")).flatten();
+    let env_paths = lib_env
+        .iter()
+        .flat_map(|path| env::split_paths(path).map(|path| path.normalize_lexically_cpp()));
+
+    FileSearcher::new(sysroot, cli_paths.chain(env_paths).collect::<IndexSet<_>>())
 }
 
 pub fn display_machine(machine: u16) -> Cow<'static, str> {
