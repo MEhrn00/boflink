@@ -9,13 +9,19 @@ footer: boflink
 boflink - Linker for Beacon Object Files.
 
 # SYNOPSIS
-boflink [options] files...
+boflink \[options\] files...
 
 # DESCRIPTION
 **boflink** is a tool for linking multiple compiler-generated COFFs into a single BOF more
 suitable for loading at runtime with a COFF loader.
 
 # OPTIONS
+**`--Bdynamic`**
+: Link against shared libraries (default) [aliases: --dy, --call_shared]
+
+**`--Bdynamic`**
+: Do not link against shared libraries [aliases: --static, --dn, --non_shared]
+
 **`--color[=<color>]`**
 : Deprecated alias for **`--color-diagnostics`**
 
@@ -41,16 +47,16 @@ suitable for loading at runtime with a COFF loader.
 : Garbage collect unused sections
 
 **`--ignore-unresolved-symbol=<symbol>`**
-: Unresolved <symbol> will not cause an error or warning
+: Unresolved \<symbol\> will not cause an error or warning
 
 **`--keep-symbol=<symbol>`**
 : Alias for **`--require-defined`**
 
 **`-l <libname>, --library=<libname>`**
-: Search for the library <libname>
+: Search for the library \<libname\>
 
 **`-L <dir>, --library-path=<dir>`**
-: Add <dir> to the list of library search paths
+: Add \<dir\> to the list of library search paths
 
 **`-m <emulation>`**
 : Set the target emulation [possible values: i386pep, i386pe]
@@ -70,6 +76,9 @@ suitable for loading at runtime with a COFF loader.
 **`-o <file>, --output=<file>`**
 : Path to write the output file [default: a.bof]
 
+**`--pop-state`**
+: Restore previously saved state of positional significant options
+
 **`--print-gcc-specs`**
 : Print out a GCC spec file for using boflink with GCC
 
@@ -79,11 +88,17 @@ suitable for loading at runtime with a COFF loader.
 **`--print-timing`**
 : Print timing information
 
+**`--push-state`**
+: Save the current state of positional significant options
+
 **`--require-defined=<symbol>`**
-: Ensure <symbol> is defined in the final output
+: Ensure \<symbol\> is defined in the final output
 
 **`--sysroot=<dir>`**
 : Set the sysroot path
+
+**`--trace`**
+: Print the names of input files
 
 **`--ucrt64`**
 : Query x86_64-w64-mingw32ucrt-gcc for its list of library search paths (deprecated)
@@ -107,12 +122,6 @@ suitable for loading at runtime with a COFF loader.
 : Print version and exit
 
 # IGNORED OPTIONS
-**`--Bdynamic`**
-: Ignored for GCC compatibility
-
-**`--Bstatic`**
-: Ignored for GCC compatibility
-
 **`--[disable-]dynamicbase`**
 : Ignored for Rust compatibility
 
