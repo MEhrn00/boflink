@@ -255,6 +255,7 @@ fn read_positional_args<'a>(
                         .searcher
                         .find_library(name, static_, 0)
                         .with_context(find_error)?;
+                    trace_input(ctx.options.trace, || path.display());
                     let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
                     let buffer = &*ctx.arena.buffers.alloc(buffer);
                     read_buffer(ctx, FilePath::new(path), buffer.as_slice(), flags)
@@ -273,6 +274,7 @@ fn read_positional_args<'a>(
 
                 let mut read_value = || {
                     let buffer = open_path(&ctx.arena.buffers, path)?;
+                    trace_input(ctx.options.trace, || path.display());
                     read_buffer(ctx, FilePath::new(path), buffer, flags)
                 };
 
@@ -408,6 +410,7 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
             .map(|data| {
                 let path = PathBuf::from(custom_api).normalize_lexically_cpp();
                 let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+                trace_input(ctx.options.trace, || custom_api.display());
                 let buffer = &*ctx.arena.buffers.alloc(data);
                 (path, buffer.as_slice())
             })
@@ -421,8 +424,9 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
                         })?;
                     let name = &*ctx.arena.os_strings.alloc(custom_api.to_owned());
                     ctx.unique.insert_library(name, InputFlags::empty());
-                    let path = &*ctx.arena.os_strings.alloc(path.into_os_string());
-                    return Ok((Path::new(path), &*ctx.arena.buffers.alloc(buffer)));
+                    let path = Path::new(&*ctx.arena.os_strings.alloc(path.into_os_string()));
+                    trace_input(ctx.options.trace, || path.display());
+                    return Ok((path, &*ctx.arena.buffers.alloc(buffer)));
                 }
                 Err(anyhow!("cannot open {}: {e}", custom_api.display()))
             })
@@ -522,6 +526,7 @@ fn add_coff_file<'a>(
                 )
             })?;
         let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+        trace_input(ctx.options.trace, || path.display());
         let buffer = ctx.arena.buffers.alloc(buffer);
         let archive = LinkArchive::parse(path, buffer.as_slice())
             .with_context(|| format!("{}: cannot parse {}", path.display(), path.display()))?;
@@ -610,6 +615,15 @@ fn resolve_symbol_from<'a>(
     }
 
     Ok(true)
+}
+
+fn trace_input<D>(trace_option: bool, f: impl FnOnce() -> D)
+where
+    D: std::fmt::Display,
+{
+    if trace_option {
+        println!("{}", f());
+    }
 }
 
 fn dump_link_graph(ctx: &LinkContext, graph: &LinkGraph) {

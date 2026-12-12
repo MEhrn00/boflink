@@ -118,6 +118,7 @@ pub struct LinkOptions {
     pub merge_bss: bool,
     pub print_gc_sections: bool,
     pub require_defined: Vec<String>,
+    pub trace: bool,
     pub warn_unresolved_symbols: bool,
 }
 
@@ -142,6 +143,7 @@ impl LinkOptions {
                 .collect::<IndexSet<_>>()
                 .into_iter()
                 .collect::<_>(),
+            trace: options.trace,
             warn_unresolved_symbols: options.warn_unresolved_symbols,
         }
     }

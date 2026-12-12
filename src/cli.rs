@@ -67,6 +67,7 @@ fn render_help(include_ignored: bool) -> String {
   --require-defined=<symbol>
                              Ensure <symbol> is defined in the final output
   --sysroot=<dir>            Set the sysroot path
+  --trace                    Print the names of input files
   --ucrt64                   Query x86_64-w64-mingw32ucrt-gcc for its list of library search paths (deprecated)
   --ucrt32                   Query i686-w64-mingw32ucrt-gcc for its list of library search paths (deprecated)
   --warn-unresolved-symbols  Report unresolved symbols as warnings
@@ -344,6 +345,7 @@ pub struct CliOptions {
     pub print_timing: bool,
     pub require_defined: Vec<String>,
     pub sysroot: Option<PathBuf>,
+    pub trace: bool,
     pub warn_unresolved_symbols: bool,
     pub verbose: bool,
     pub help: bool,
@@ -380,6 +382,7 @@ impl std::default::Default for CliOptions {
             print_timing: false,
             require_defined: Vec::new(),
             sysroot: None,
+            trace: false,
             warn_unresolved_symbols: false,
             verbose: false,
             help: false,
@@ -527,6 +530,8 @@ impl CliOptions {
                 .extend(v?.to_string_lossy().split(',').map(|s| s.to_owned()));
         } else if let Some(v) = anyval("sysroot", "") {
             self.sysroot = Some(v?.into());
+        } else if long_opt("trace") {
+            self.trace = true;
         } else if long_opt("ucrt64") {
             self.library_path
                 .extend(query_gcc("x86_64-w64-mingw32ucrt-gcc")?);
