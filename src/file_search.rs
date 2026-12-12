@@ -31,7 +31,6 @@ impl FileSearcher {
         }
     }
 
-    #[allow(unused)]
     pub fn find_library(&self, name: &OsStr, find_static: bool, machine: u16) -> Option<FoundFile> {
         if find_static {
             self.find_static_library(name, machine)
@@ -65,7 +64,6 @@ impl FileSearcher {
         )
     }
 
-    #[allow(unused)]
     pub fn find_static_library(&self, name: &OsStr, machine: u16) -> Option<FoundFile> {
         if let Some(name) = name.strip_prefix(":") {
             return self.find_file(name, machine);

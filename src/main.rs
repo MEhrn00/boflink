@@ -16,6 +16,7 @@ use object::{
     coff::{CoffFile, CoffHeader, ImageSymbol},
     pe,
 };
+use os_str_bytes::OsStrBytesExt;
 use typed_arena::Arena;
 
 use crate::{
@@ -23,7 +24,10 @@ use crate::{
     bofapi::ApiSymbols,
     cli::{
         CARGO_PKG_NAME, Cli, ColorChoice,
-        PositionalArg::{self, Library, NoWholeArchive, PopState, PushState, Value, WholeArchive},
+        PositionalArg::{
+            self, Dynamic, Library, NoWholeArchive, PopState, PushState, Static, Value,
+            WholeArchive,
+        },
     },
     coff::InputCoffFile,
     context::{InputFlags, LinkContext, LinkerArena, display_machine},
@@ -110,7 +114,6 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
 
     let arena = LinkerArena::default();
     let mut ctx = LinkContext::new(&arena, cli.options);
-    include_libenv_search_paths(&mut ctx);
 
     // Process the input files
     read_positional_args(&mut ctx, positional_args)?;
@@ -204,18 +207,6 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn include_libenv_search_paths(args: &mut LinkContext) {
-    if cfg!(windows)
-        && let Some(libenv) = std::env::var_os("LIB")
-    {
-        for path in std::env::split_paths(&libenv) {
-            args.options
-                .library_path
-                .push(path.normalize_lexically_cpp());
-        }
-    }
-}
-
 fn read_positional_args<'a>(
     ctx: &mut LinkContext<'a>,
     args: Vec<PositionalArg>,
@@ -225,6 +216,9 @@ fn read_positional_args<'a>(
 
     for arg in args {
         match arg {
+            Dynamic | Static => {
+                flags.set(InputFlags::FIND_STATIC, matches!(arg, Static));
+            }
             PopState => {
                 flags = stack
                     .pop()
@@ -243,10 +237,24 @@ fn read_positional_args<'a>(
                 }
 
                 let mut read_library = || {
+                    let name = name.as_os_str();
+                    let static_ = flags.contains(InputFlags::FIND_STATIC);
+                    let find_error = || {
+                        let msg = format_args!("unable to find library -l{}", name.display());
+                        if static_ && !name.starts_with(":") {
+                            format!(
+                                "{msg}. Have you installed the static version of the {0} library?",
+                                name.display()
+                            )
+                        } else {
+                            format!("{msg}")
+                        }
+                    };
+
                     let FoundFile { path, buffer } = ctx
                         .searcher
-                        .find_dynamic_library(name, 0)
-                        .with_context(|| format!("unable to find library -l{}", name.display()))?;
+                        .find_library(name, static_, 0)
+                        .with_context(find_error)?;
                     let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
                     let buffer = &*ctx.arena.buffers.alloc(buffer);
                     read_buffer(ctx, FilePath::new(path), buffer.as_slice(), flags)

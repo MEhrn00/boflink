@@ -29,6 +29,8 @@ fn render_help(include_ignored: bool) -> String {
 "#;
 
     const HELP_OPTIONS: &str = r#"
+  --Bdynamic                 Link against shared libraries (default) [aliases: --dy, --call_shared]
+  --Bstatic                  Do not link against shared libraries [aliases: --static, --dn, --non_shared]
   --color[=<color>]          Deprecated alias for '--color-diagnostics'
   --color-diagnostics[=<color>]
                              Use colors in diagnostic messages [default: auto] [possible values: auto, always, never]
@@ -77,8 +79,6 @@ fn render_help(include_ignored: bool) -> String {
 "#;
 
     const HELP_IGNORED_OPTIONS: &str = r#"
-  --Bdynamic                 Ignored for GCC compatibility
-  --Bstatic                  Ignored for GCC compatibility
   --dynamicbase              Ignored for Rust compatibility
     --disable-dynamicbase
   --enable-auto-image-base   Ignored for Rust compatibility
@@ -216,58 +216,41 @@ impl Cli {
         {
             let arg = arg.into();
 
-            if self.try_update_positional_from(&arg, arg_iter.by_ref())?
-                || self
-                    .options
-                    .try_update_from(&arg, arg_iter.by_ref(), |args| {
-                        if let Some(args_str) = args.as_str() {
-                            if !self.warnings.contains(args_str) {
-                                self.warnings.insert(args.to_string());
-                            }
-                        } else {
-                            self.warnings.insert(args.to_string());
-                        }
-                    })?
-            {
-            } else {
+            if let Some(value) = PositionalArg::parse(&arg, arg_iter.by_ref()) {
+                self.positional.push(value?);
+                continue;
+            }
+
+            let known = self
+                .options
+                .try_update_from(&arg, arg_iter.by_ref(), |args| {
+                    let Some(args_str) = args.as_str() else {
+                        self.warnings.insert(args.to_string());
+                        return;
+                    };
+
+                    if !self.warnings.contains(args_str) {
+                        self.warnings.insert(args.to_string());
+                    }
+                })?;
+            if !known {
                 bail!("unknown argument: {}", arg.display());
             }
         }
 
         Ok(())
     }
-
-    fn try_update_positional_from<I>(&mut self, arg: &OsStr, mut it: I) -> crate::Result<bool>
-    where
-        I: Iterator,
-        <I as Iterator>::Item: Into<OsString>,
-    {
-        if let Some(value) = PositionalArg::parse(arg, it.by_ref()) {
-            self.positional.push(value?);
-        } else {
-            let legacy_opt = |s| legacy_opt(s)(arg);
-            let long_opt = |s| long_opt(s)(arg);
-            let long_or_legacy = |s| long_opt(s) || legacy_opt(s);
-
-            if !(long_or_legacy("Bstatic")
-                || long_or_legacy("static")
-                || long_or_legacy("dn")
-                || long_or_legacy("non_shared")
-                || long_or_legacy("Bdynamic")
-                || long_or_legacy("dy")
-                || long_or_legacy("call_shared"))
-            {
-                return Ok(false);
-            }
-        }
-
-        Ok(true)
-    }
 }
 
 /// Command line positional argument types
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PositionalArg {
+    /// --Bdynamic
+    Dynamic,
+
+    /// --Bstatic
+    Static,
+
     /// --pop-state
     PopState,
 
@@ -294,6 +277,8 @@ impl PositionalArg {
         <I as Iterator>::Item: Into<OsString>,
     {
         let long_opt = |s| long_opt(s)(value);
+        let legacy_opt = |s| legacy_opt(s)(value);
+        let long_or_legacy = |s| long_opt(s) || legacy_opt(s);
         let mut anyval = |s1, s2| anyval(s1, s2)(value, args.by_ref());
 
         Some(Ok(if !value.starts_with("-") {
@@ -302,6 +287,17 @@ impl PositionalArg {
             && !name.is_empty()
         {
             PositionalArg::Library(name.to_owned())
+        } else if long_or_legacy("Bdynamic")
+            || long_or_legacy("dy")
+            || long_or_legacy("call_shared")
+        {
+            PositionalArg::Dynamic
+        } else if long_or_legacy("Bstatic")
+            || long_or_legacy("static")
+            || long_or_legacy("dn")
+            || long_or_legacy("non_shared")
+        {
+            PositionalArg::Static
         } else if long_opt("pop-state") {
             PositionalArg::PopState
         } else if long_opt("push-state") {
