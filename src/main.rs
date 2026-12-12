@@ -22,9 +22,12 @@ use typed_arena::Arena;
 use crate::{
     archive::{LinkArchive, LinkArchiveMemberVariant},
     bofapi::ApiSymbols,
-    cli::{CARGO_PKG_NAME, Cli, ColorChoice, InputArg, InputArgContext, InputArgVariant},
+    cli::{
+        CARGO_PKG_NAME, Cli, ColorChoice,
+        PositionalArg::{self, Library, NoWholeArchive, Value, WholeArchive},
+    },
     coff::InputCoffFile,
-    context::{LinkContext, LinkerArena, display_machine},
+    context::{InputFlags, LinkContext, LinkerArena, display_machine},
     directives::{LinkerDirective, parse_linker_directives},
     file_path::FilePath,
     graph::LinkGraph,
@@ -102,18 +105,14 @@ fn try_main() -> Result<()> {
 
 /// Runs the linker with the command line arguments
 fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
-    let input_args = std::mem::take(&mut cli.inputs);
+    let positional_args = std::mem::take(&mut cli.positional);
 
     let arena = LinkerArena::default();
     let mut ctx = LinkContext::new(&arena, cli.options);
     include_libenv_search_paths(&mut ctx);
 
     // Process the input files
-    for input_arg in input_args {
-        if let Err(e) = read_input_arg(&mut ctx, input_arg) {
-            error!("{e:#}");
-        }
-    }
+    read_positional_args(&mut ctx, positional_args)?;
 
     // Ensure that the entrypoint is extracted from any archives
     ensure_entrypoint(&mut ctx);
@@ -216,58 +215,82 @@ fn include_libenv_search_paths(args: &mut LinkContext) {
     }
 }
 
-fn read_input_arg<'a>(ctx: &mut LinkContext<'a>, input_arg: InputArg) -> anyhow::Result<()> {
-    match input_arg.variant {
-        InputArgVariant::File(file_path) => {
-            let path = &*ctx.arena.os_strings.alloc(file_path.into_os_string());
-            let path = Path::new(path);
-            if !ctx.unique.insert_path(path, input_arg.context) {
-                return Ok(());
+fn read_positional_args<'a>(
+    ctx: &mut LinkContext<'a>,
+    args: Vec<PositionalArg>,
+) -> anyhow::Result<()> {
+    let mut flags = InputFlags::empty();
+    for arg in args {
+        match arg {
+            WholeArchive | NoWholeArchive => {
+                flags.set(InputFlags::WHOLE_ARCHIVE, matches!(arg, WholeArchive));
             }
-
-            let buffer = open_path(&ctx.arena.buffers, path)?;
-
-            if object_is_archive(buffer) {
-                let archive = LinkArchive::parse(path, buffer)
-                    .with_context(|| format!("cannot parse {}", path.display()))?;
-
-                if input_arg.context.in_whole_archive {
-                    read_archive_members(ctx, path, archive)
-                        .with_context(|| format!("{}", path.display()))?;
-                } else {
-                    ctx.lazy_archives.push(archive);
+            Library(name) => {
+                let name = &*ctx.arena.os_strings.alloc(name);
+                if !ctx.unique.insert_library(name.as_os_str(), flags) {
+                    continue;
                 }
-            } else {
-                let coff: CoffFile = CoffFile::parse(buffer)
-                    .with_context(|| format!("cannot parse {}", path.display()))?;
 
-                let file_path = FilePath::new(path);
-                ctx.input_coffs.push(InputCoffFile::new(file_path, coff));
+                let mut read_library = || {
+                    let (path, buffer) = find_library(&ctx.options.library_path, name)
+                        .with_context(|| format!("unable to find library -l{}", name.display()))?;
+                    let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
+                    let buffer = &*ctx.arena.buffers.alloc(buffer);
+                    read_buffer(ctx, FilePath::new(path), buffer.as_slice(), flags)
+                };
+
+                if let Err(e) = read_library() {
+                    error!("{e:#}");
+                }
+            }
+            Value(value) => {
+                let path = PathBuf::from(value).normalize_lexically_cpp();
+                let path = Path::new(&*ctx.arena.os_strings.alloc(path.into_os_string()));
+                if !ctx.unique.insert_path(path, flags) {
+                    continue;
+                }
+
+                let mut read_value = || {
+                    let buffer = open_path(&ctx.arena.buffers, path)?;
+                    read_buffer(ctx, FilePath::new(path), buffer, flags)
+                };
+
+                if let Err(e) = read_value() {
+                    error!("{e:#}");
+                }
             }
         }
-        InputArgVariant::Library(library_name) => {
-            let name = &*ctx.arena.os_strings.alloc(library_name);
-            if !ctx.unique.insert_library(name, input_arg.context) {
-                return Ok(());
-            }
-            let (path, buffer) = find_library(&ctx.options.library_path, name)
-                .with_context(|| format!("unable to find library -l{}", name.display()))?;
-            let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
-            let buffer = &*ctx.arena.buffers.alloc(buffer);
+    }
 
-            if input_arg.context.in_whole_archive {
-                let archive = LinkArchive::parse(path, buffer)
-                    .with_context(|| format!("cannot parse {}", path.display()))?;
+    check_errored();
+    Ok(())
+}
 
-                read_archive_members(ctx, path, archive)
-                    .with_context(|| format!("{}", path.display()))?;
-            } else {
-                let archive = LinkArchive::parse(path, buffer)
-                    .with_context(|| format!("cannot parse {}", path.display()))?;
-
-                ctx.lazy_archives.push(archive);
-            }
+fn read_buffer<'a>(
+    ctx: &mut LinkContext<'a>,
+    path: FilePath<'a>,
+    buffer: &'a [u8],
+    flags: InputFlags,
+) -> anyhow::Result<()> {
+    if object_is_archive(buffer) {
+        if path.member().is_some() {
+            warn!("{}: skipping archive member in archive", path.display());
+            return Ok(());
         }
+
+        let archive = LinkArchive::parse(path.path(), buffer)
+            .with_context(|| format!("cannot parse {}", path.display()))?;
+
+        if flags.contains(InputFlags::WHOLE_ARCHIVE) {
+            read_archive_members(ctx, path.path(), archive)
+                .with_context(|| format!("{}", path.display()))?;
+        } else {
+            ctx.lazy_archives.push(archive);
+        }
+    } else {
+        let coff: CoffFile =
+            CoffFile::parse(buffer).with_context(|| format!("cannot parse {}", path.display()))?;
+        ctx.input_coffs.push(InputCoffFile::new(path, coff));
     }
 
     Ok(())
@@ -406,14 +429,7 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
                         })?;
                     let (path, buffer) = found;
                     let name = &*ctx.arena.os_strings.alloc(custom_api.to_owned());
-                    ctx.unique.insert_library(
-                        name,
-                        InputArgContext {
-                            in_lib: false,
-                            in_static: false,
-                            in_whole_archive: false,
-                        },
-                    );
+                    ctx.unique.insert_library(name, InputFlags::empty());
                     let path = &*ctx.arena.os_strings.alloc(path.into_os_string());
                     return Ok((Path::new(path), &*ctx.arena.buffers.alloc(buffer)));
                 }
@@ -500,14 +516,7 @@ fn add_coff_file<'a>(
             Cow::Borrowed(v) => v,
             Cow::Owned(v) => ctx.arena.os_strings.alloc(v).as_os_str(),
         };
-        if !ctx.unique.insert_library(
-            defaultlib,
-            InputArgContext {
-                in_static: false,
-                in_whole_archive: false,
-                in_lib: false,
-            },
-        ) {
+        if !ctx.unique.insert_library(defaultlib, InputFlags::empty()) {
             continue;
         }
 

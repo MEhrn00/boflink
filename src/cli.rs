@@ -134,9 +134,8 @@ fn render_help(include_ignored: bool) -> String {
 
 #[derive(Debug, Default)]
 pub struct Cli {
-    pub inputs: Vec<InputArg>,
+    pub positional: Vec<PositionalArg>,
     pub options: CliOptions,
-    state: InputArgContext,
     warnings: IndexSet<String>,
 }
 
@@ -215,7 +214,7 @@ impl Cli {
         {
             let arg = arg.into();
 
-            if self.try_update_inputs_from(&arg, arg_iter.by_ref())?
+            if self.try_update_positional_from(&arg, arg_iter.by_ref())?
                 || self
                     .options
                     .try_update_from(&arg, arg_iter.by_ref(), |args| {
@@ -236,73 +235,77 @@ impl Cli {
         Ok(())
     }
 
-    fn try_update_inputs_from<I>(&mut self, arg: &OsStr, mut it: I) -> crate::Result<bool>
+    fn try_update_positional_from<I>(&mut self, arg: &OsStr, mut it: I) -> crate::Result<bool>
     where
         I: Iterator,
         <I as Iterator>::Item: Into<OsString>,
     {
-        let legacy_opt = |s| legacy_opt(s)(arg);
-        let long_opt = |s| long_opt(s)(arg);
-        let long_or_legacy = |s| long_opt(s) || legacy_opt(s);
-        let mut anyval = |s1, s2| anyval(s1, s2)(arg, it.by_ref());
-
-        if !arg.starts_with("-") {
-            self.inputs.push(InputArg {
-                variant: InputArgVariant::File(Path::new(arg).normalize_lexically_cpp()),
-                context: self.state,
-            });
-        } else if let Some(name) = arg.strip_prefix("-l")
-            && !name.is_empty()
-        {
-            self.inputs.push(InputArg {
-                variant: InputArgVariant::Library(name.to_owned()),
-                context: self.state,
-            });
-        } else if long_or_legacy("Bstatic")
-            || long_or_legacy("static")
-            || long_or_legacy("dn")
-            || long_or_legacy("non_shared")
-        {
-            self.state.in_static = true;
-        } else if long_or_legacy("Bdynamic")
-            || long_or_legacy("dy")
-            || long_or_legacy("call_shared")
-        {
-            self.state.in_static = false;
-        } else if long_opt("whole-archive") {
-            self.state.in_whole_archive = true;
-        } else if long_opt("no-whole-archive") {
-            self.state.in_whole_archive = false;
-        } else if let Some(v) = anyval("l", "library") {
-            self.inputs.push(InputArg {
-                variant: InputArgVariant::Library(v?),
-                context: self.state,
-            });
+        if let Some(value) = PositionalArg::parse(arg, it.by_ref()) {
+            self.positional.push(value?);
         } else {
-            return Ok(false);
+            let legacy_opt = |s| legacy_opt(s)(arg);
+            let long_opt = |s| long_opt(s)(arg);
+            let long_or_legacy = |s| long_opt(s) || legacy_opt(s);
+
+            if !(long_or_legacy("Bstatic")
+                || long_or_legacy("static")
+                || long_or_legacy("dn")
+                || long_or_legacy("non_shared")
+                || long_or_legacy("Bdynamic")
+                || long_or_legacy("dy")
+                || long_or_legacy("call_shared"))
+            {
+                return Ok(false);
+            }
         }
 
         Ok(true)
     }
 }
 
+/// Command line positional argument types
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct InputArg {
-    pub variant: InputArgVariant,
-    pub context: InputArgContext,
-}
+pub enum PositionalArg {
+    /// --whole-archive
+    WholeArchive,
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum InputArgVariant {
-    File(PathBuf),
+    /// --no-whole-archive
+    NoWholeArchive,
+
+    /// Library input `-l, --library`
     Library(OsString),
+
+    /// Non-option argument
+    Value(OsString),
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InputArgContext {
-    pub in_static: bool,
-    pub in_whole_archive: bool,
-    pub in_lib: bool,
+impl PositionalArg {
+    fn parse<I>(value: &OsStr, mut args: I) -> Option<anyhow::Result<Self>>
+    where
+        I: Iterator,
+        <I as Iterator>::Item: Into<OsString>,
+    {
+        let long_opt = |s| long_opt(s)(value);
+        let mut anyval = |s1, s2| anyval(s1, s2)(value, args.by_ref());
+
+        Some(Ok(if !value.starts_with("-") {
+            PositionalArg::Value(value.to_owned())
+        } else if let Some(name) = value.strip_prefix("-l")
+            && !name.is_empty()
+        {
+            PositionalArg::Library(name.to_owned())
+        } else if long_opt("whole-archive") {
+            PositionalArg::WholeArchive
+        } else if long_opt("no-whole-archive") {
+            PositionalArg::NoWholeArchive
+        } else {
+            let v = anyval("l", "library")?;
+            match v {
+                Ok(v) => PositionalArg::Library(v),
+                Err(e) => return Some(Err(e)),
+            }
+        }))
+    }
 }
 
 #[derive(Debug)]

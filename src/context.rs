@@ -13,7 +13,7 @@ use typed_arena::Arena;
 use crate::{
     archive::LinkArchive,
     bofapi::ApiSymbols,
-    cli::{CliOptions, InputArgContext},
+    cli::CliOptions,
     coff::InputCoffFile,
     graph::{
         edge::{AssociativeEdge, DefinitionEdge, ImportEdge, RelocationEdge, WeakDefaultEdge},
@@ -98,6 +98,27 @@ pub struct LinkerArena<'a> {
     pub imports: Arena<ImportEdge<'a, 'a>>,
 }
 
+bitflags::bitflags! {
+    /// Flags applied to linker inputs affecting how they are read.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct InputFlags: u8 {
+        /// If the input was wrapped inside of a `--start-lib ... --end-lib` pair.
+        ///
+        /// This causes object files to start in a lazy state
+        const OBJ_LIB = 1;
+
+        /// If the input was wrapped inside of a `--whole-archive ... --no-whole-archive` pair.
+        ///
+        /// This causes archive file inputs to include all members as live
+        const WHOLE_ARCHIVE = 1 << 1;
+
+        /// Whether to search for the static version of the specified library.
+        ///
+        /// Only affects library names and not paths
+        const FIND_STATIC = 1 << 2;
+    }
+}
+
 /// Unique inputs handled during parsing.
 #[derive(Default)]
 pub struct UniqueInputSet<'a>(HashSet<UniqueInput<'a>>);
@@ -107,22 +128,24 @@ impl<'a> UniqueInputSet<'a> {
         Self::default()
     }
 
-    pub fn insert_path(&mut self, path: &'a Path, arg: InputArgContext) -> bool {
-        self.insert(path.as_os_str(), arg, false)
+    pub fn insert_path(&mut self, path: &'a Path, flags: InputFlags) -> bool {
+        self.insert(path.as_os_str(), flags, false)
     }
 
-    pub fn insert_library(&mut self, name: &'a OsStr, arg: InputArgContext) -> bool {
-        self.insert(name, arg, true)
+    pub fn insert_library(&mut self, name: &'a OsStr, flags: InputFlags) -> bool {
+        self.insert(name, flags, true)
     }
 
-    fn insert(&mut self, name: &'a OsStr, arg: InputArgContext, library: bool) -> bool {
-        let flags = UniqueInputFlags::builder()
-            .static_(arg.in_static)
-            .whole_archive(arg.in_whole_archive)
-            .obj_lib(arg.in_lib)
-            .library(library)
-            .finish();
-        self.0.insert(UniqueInput { name, flags })
+    fn insert(&mut self, name: &'a OsStr, flags: InputFlags, library: bool) -> bool {
+        self.0.insert(UniqueInput {
+            name,
+            flags: UniqueInputFlags::from(flags)
+                | if library {
+                    UniqueInputFlags::LIBRARY
+                } else {
+                    UniqueInputFlags::empty()
+                },
+        })
     }
 }
 
@@ -135,12 +158,6 @@ struct UniqueInput<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct UniqueInputFlags(u8);
 
-impl UniqueInputFlags {
-    fn builder() -> UniqueInputFlagsBuilder {
-        UniqueInputFlagsBuilder(Self::empty())
-    }
-}
-
 bitflags::bitflags! {
     impl UniqueInputFlags: u8 {
         const OBJ_LIB = 1;
@@ -150,32 +167,9 @@ bitflags::bitflags! {
     }
 }
 
-struct UniqueInputFlagsBuilder(UniqueInputFlags);
-
-impl UniqueInputFlagsBuilder {
-    fn static_(self, in_static: bool) -> Self {
-        self.set_field(UniqueInputFlags::FIND_STATIC, in_static)
-    }
-
-    fn whole_archive(self, in_whole_archive: bool) -> Self {
-        self.set_field(UniqueInputFlags::WHOLE_ARCHIVE, in_whole_archive)
-    }
-
-    fn obj_lib(self, in_lib: bool) -> Self {
-        self.set_field(UniqueInputFlags::OBJ_LIB, in_lib)
-    }
-
-    fn library(self, value: bool) -> Self {
-        self.set_field(UniqueInputFlags::LIBRARY, value)
-    }
-
-    fn set_field(mut self, field: UniqueInputFlags, value: bool) -> Self {
-        self.0.set(field, value);
-        self
-    }
-
-    fn finish(self) -> UniqueInputFlags {
-        self.0
+impl From<InputFlags> for UniqueInputFlags {
+    fn from(value: InputFlags) -> Self {
+        Self(value.bits())
     }
 }
 
