@@ -5,7 +5,7 @@ use bstr::ByteSlice;
 use indexmap::IndexMap;
 use object::{
     Architecture, Object, ObjectSection, ObjectSymbol, SymbolSection,
-    coff::CoffFile,
+    coff::{CoffFile, CoffHeader},
     pe::IMAGE_SCN_CNT_CODE,
     read::archive::{
         ArchiveFile, ArchiveMember, ArchiveMemberIterator, ArchiveOffset, ArchiveSymbol,
@@ -16,7 +16,7 @@ use object::{
 use std::ffi::CStr;
 
 use crate::{
-    coff::{ImportFile, ImportName, ImportType, arch_to_machine, object_is_import_file},
+    coff::{ImportFile, ImportName, ImportType, object_is_import_file},
     file_path::FilePath,
 };
 
@@ -456,7 +456,7 @@ impl<'a> LegacyImportSymbolMember<'a> {
             import_symbol.context("import address table entry is missing or malformed")?;
 
         let mut import = ImportFile {
-            machine: arch_to_machine(coff.architecture())?,
+            machine: coff.coff_header().machine(),
             typ: ImportType::Data,
             ..Default::default()
         };
@@ -471,7 +471,7 @@ impl<'a> LegacyImportSymbolMember<'a> {
                 .coff_section()
                 .characteristics
                 .get(object::LittleEndian);
-            if characteristics & IMAGE_SCN_CNT_CODE != 0 {
+            if characteristics.contains(IMAGE_SCN_CNT_CODE) {
                 import.typ = ImportType::Code;
             }
         } else {

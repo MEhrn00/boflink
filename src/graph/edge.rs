@@ -335,11 +335,11 @@ pub struct RelocationEdgeWeight {
     pub(super) virtual_address: u32,
 
     /// The relocation type.
-    typ: u16,
+    typ: pe::RelocationType,
 }
 
 impl RelocationEdgeWeight {
-    pub(super) fn new(virtual_address: u32, typ: u16) -> RelocationEdgeWeight {
+    pub(super) fn new(virtual_address: u32, typ: pe::RelocationType) -> RelocationEdgeWeight {
         Self {
             virtual_address,
             typ,
@@ -350,11 +350,11 @@ impl RelocationEdgeWeight {
         self.virtual_address
     }
 
-    pub fn typ(&self) -> u16 {
+    pub fn typ(&self) -> pe::RelocationType {
         self.typ
     }
 
-    pub fn is_vabased(&self, machine: u16) -> bool {
+    pub fn is_vabased(&self, machine: pe::Machine) -> bool {
         let typ = self.typ();
         if machine == pe::IMAGE_FILE_MACHINE_AMD64 {
             typ == pe::IMAGE_REL_AMD64_ADDR64 || typ == pe::IMAGE_REL_AMD64_ADDR32
@@ -400,42 +400,17 @@ pub type AssociativeEdge<'arena, 'data> = Edge<
     AssociativeSectionEdgeWeight,
 >;
 
-#[derive(Debug, Copy, Clone, thiserror::Error)]
-#[error("invalid weak external auxiliary record characteristics ({0})")]
-pub struct TryFromWeakDefaultSearchError(u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum WeakDefaultSearch {
-    NoLibrary = pe::IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY as u8,
-    Library = pe::IMAGE_WEAK_EXTERN_SEARCH_LIBRARY as u8,
-    Alias = pe::IMAGE_WEAK_EXTERN_SEARCH_ALIAS as u8,
-}
-
-impl TryFrom<u32> for WeakDefaultSearch {
-    type Error = TryFromWeakDefaultSearchError;
-
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
-        Ok(match value {
-            _ if value == pe::IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY => Self::NoLibrary,
-            _ if value == pe::IMAGE_WEAK_EXTERN_SEARCH_LIBRARY => Self::Library,
-            _ if value == pe::IMAGE_WEAK_EXTERN_SEARCH_ALIAS => Self::Alias,
-            o => return Err(TryFromWeakDefaultSearchError(o)),
-        })
-    }
-}
-
 /// The weight for an edge to a weak symbol's default definition.
 pub struct WeakDefaultEdgeWeight {
-    search: WeakDefaultSearch,
+    search: pe::WeakExternSearch,
 }
 
 impl WeakDefaultEdgeWeight {
-    pub fn new(search: WeakDefaultSearch) -> WeakDefaultEdgeWeight {
+    pub fn new(search: pe::WeakExternSearch) -> WeakDefaultEdgeWeight {
         Self { search }
     }
 
-    pub fn search(&self) -> WeakDefaultSearch {
+    pub fn search(&self) -> pe::WeakExternSearch {
         self.search
     }
 }

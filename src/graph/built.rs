@@ -12,29 +12,19 @@ use object::{
 };
 
 use crate::{
-    context::{LinkerArena, display_machine},
-    graph::node::{ImageScn, P2Align, SymbolName},
+    context::LinkerArena,
+    graph::node::{P2Align, SectionKey, SymbolName},
 };
 
 use super::{
     edge::{DefinitionEdgeWeight, Edge, RelocationEdgeWeight},
     link::LinkGraph,
     node::{
-        CoffNode, LibraryNode, ReachableDfs, SectionName, SectionNode, SectionNodeData,
-        SectionType, SymbolNode, SymbolNodeType,
+        CoffNode, LibraryNode, ReachableDfs, SectionName, SectionNode, SectionNodeData, SymbolNode,
+        SymbolNodeType,
     },
     output::{OutputGraph, OutputSection},
 };
-
-/// Section categories for partitioning sections
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum SectionCategory<'a> {
-    /// A standard section
-    Standard(SectionType),
-
-    /// Other types of section
-    Other(SectionName<'a>),
-}
 
 /// The built link graph with all of the processed inputs.
 ///
@@ -45,10 +35,10 @@ pub struct BuiltLinkGraph<'a> {
     arena: &'a LinkerArena<'a>,
 
     /// Machine value for the output COFF.
-    machine: u16,
+    machine: pe::Machine,
 
-    /// The section nodes partitioned by category.
-    section_nodes: BTreeMap<SectionCategory<'a>, Vec<&'a SectionNode<'a, 'a>>>,
+    /// Partitioned section nodes
+    section_nodes: BTreeMap<SectionKey<'a>, Vec<&'a SectionNode<'a, 'a>>>,
 
     /// The node for the COMMON section.
     common_section: OnceCell<&'a SectionNode<'a, 'a>>,
@@ -69,8 +59,7 @@ pub struct BuiltLinkGraph<'a> {
 impl<'a> BuiltLinkGraph<'a> {
     pub(super) fn new(link_graph: LinkGraph<'a>) -> BuiltLinkGraph<'a> {
         // Partition the sections
-        let mut partitioned: BTreeMap<SectionCategory<'_>, Vec<&SectionNode<'a, 'a>>> =
-            BTreeMap::new();
+        let mut partitioned = BTreeMap::new();
 
         let mut gccmetadata_hashes = HashSet::new();
 
@@ -83,10 +72,7 @@ impl<'a> BuiltLinkGraph<'a> {
                     section_node.name()
                 );
                 section_node.discard();
-            } else if section_node
-                .characteristics()
-                .contains(ImageScn::LNK_REMOVE)
-            {
+            } else if section_node.flags().contains(pe::IMAGE_SCN_LNK_REMOVE) {
                 debug!(
                     "{}: discarding 'IMAGE_SCN_LNK_REMOVE' section {}",
                     section_node.coff(),
@@ -104,20 +90,8 @@ impl<'a> BuiltLinkGraph<'a> {
                 continue;
             }
 
-            let section_type = section_node.typ();
-            let category = if section_type == SectionType::Other {
-                SectionCategory::Other(section_node.name())
-            } else {
-                SectionCategory::Standard(section_type)
-            };
-
-            debug!(
-                "category for section '{}' is {:?}",
-                section_node.name(),
-                category
-            );
-
-            let section_entry = partitioned.entry(category).or_default();
+            let key = SectionKey::new(section_node.name(), section_node.flags());
+            let section_entry: &mut Vec<_> = partitioned.entry(key).or_default();
             section_entry.push(section_node);
         }
 
@@ -139,19 +113,12 @@ impl<'a> BuiltLinkGraph<'a> {
     pub fn merge_bss(&mut self) {
         self.allocate_commons();
 
-        let uninitialized_sections = self
-            .section_nodes
-            .entry(SectionCategory::Standard(SectionType::UninitializedData))
-            .or_default();
+        let bss_group = self.section_nodes.entry(SectionKey::bss()).or_default();
+        let mut bss_group = std::mem::take(bss_group);
 
-        let mut uninitialized_sections = std::mem::take(uninitialized_sections);
+        let data_group = self.section_nodes.entry(SectionKey::data()).or_default();
 
-        let initialized_data_sections = self
-            .section_nodes
-            .entry(SectionCategory::Standard(SectionType::InitializedData))
-            .or_default();
-
-        initialized_data_sections.append(&mut uninitialized_sections);
+        data_group.append(&mut bss_group);
         debug!("'.bss' sections merged with '.data' sections");
     }
 
@@ -267,7 +234,7 @@ impl<'a> BuiltLinkGraph<'a> {
         // allocated at the beginning to minimize padding.
         common_symbols.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
 
-        let align = common_section.alignment();
+        let align = P2Align::from(common_section.flags().align());
 
         // Assign addresses to each symbol.
         let mut symbol_addr: u32 = 0;
@@ -319,17 +286,14 @@ impl<'a> BuiltLinkGraph<'a> {
         // Add the COMMON section to the end of the uninitialized data sections
         let uninitialized_data_sections = self
             .section_nodes
-            .entry(SectionCategory::Standard(SectionType::UninitializedData))
+            .entry(SectionKey::bss())
             .or_insert_with(|| Vec::with_capacity(1));
 
         uninitialized_data_sections.push(common_section);
     }
 
     fn apply_import_thunks(&mut self) {
-        let code_sections = self
-            .section_nodes
-            .entry(SectionCategory::Standard(SectionType::Code))
-            .or_default();
+        let code_sections = self.section_nodes.entry(SectionKey::code()).or_default();
 
         // Data to insert for code thunk sections
         // jmp [rip + $<symbol>]
@@ -358,8 +322,10 @@ impl<'a> BuiltLinkGraph<'a> {
                 let thunk_section = self.arena.bump.alloc_with(|| {
                     SectionNode::new(
                         &*section_name,
-                        (ImageScn::CNT_CODE | ImageScn::MEM_EXECUTE | ImageScn::MEM_READ)
-                            .with_align(P2Align::new(8)),
+                        pe::IMAGE_SCN_CNT_CODE
+                            | pe::IMAGE_SCN_MEM_EXECUTE
+                            | pe::IMAGE_SCN_MEM_READ
+                            | pe::IMAGE_SCN_ALIGN_8BYTES,
                         SectionNodeData::Initialized(&CODE_THUNK_DATA),
                         0,
                         self.root_coff,
@@ -388,7 +354,7 @@ impl<'a> BuiltLinkGraph<'a> {
                     ),
                     pe::IMAGE_SYM_CLASS_EXTERNAL,
                     false,
-                    SymbolNodeType::Value(0),
+                    SymbolNodeType::Value(pe::IMAGE_SYM_TYPE_NULL.into()),
                 ));
 
                 // Add a relocation from the thunk section to the thunk import
@@ -403,10 +369,7 @@ impl<'a> BuiltLinkGraph<'a> {
                         pe::IMAGE_FILE_MACHINE_I386 => {
                             RelocationEdgeWeight::new(2, IMAGE_REL_I386_DIR32)
                         }
-                        o => panic!(
-                            "unsupported machine for relocation thunks: '{}'",
-                            display_machine(o)
-                        ),
+                        o => panic!("unsupported machine for relocation thunks: '{o}'",),
                     },
                 ));
 
@@ -519,13 +482,11 @@ impl<'a> BuiltLinkGraph<'a> {
         let mut output_sections = Vec::with_capacity(section_count);
 
         // Add the code sections
-        let code_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::Code));
+        let code_sections = self.section_nodes.remove(&SectionKey::code());
 
         let mut code_output_section = OutputSection::new(
             SectionName::from(".text"),
-            ImageScn::CNT_CODE | ImageScn::MEM_EXECUTE | ImageScn::MEM_READ,
+            pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE | pe::IMAGE_SCN_MEM_READ,
             Vec::new(),
         );
 
@@ -555,19 +516,17 @@ impl<'a> BuiltLinkGraph<'a> {
 
             output_sections.push(OutputSection::new(
                 name,
-                ImageScn::CNT_CODE | ImageScn::MEM_EXECUTE | ImageScn::MEM_READ,
+                pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE | pe::IMAGE_SCN_MEM_READ,
                 remaining,
             ));
         }
 
         // Add the data sections
-        let data_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::InitializedData));
+        let data_sections = self.section_nodes.remove(&SectionKey::data());
 
         let mut data_output_section = OutputSection::new(
             SectionName::from(".data"),
-            ImageScn::CNT_INITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+            pe::IMAGE_SCN_CNT_INITIALIZED_DATA | pe::IMAGE_SCN_MEM_READ | pe::IMAGE_SCN_MEM_WRITE,
             Vec::new(),
         );
 
@@ -606,19 +565,19 @@ impl<'a> BuiltLinkGraph<'a> {
 
             output_sections.push(OutputSection::new(
                 name,
-                ImageScn::CNT_INITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+                pe::IMAGE_SCN_CNT_INITIALIZED_DATA
+                    | pe::IMAGE_SCN_MEM_READ
+                    | pe::IMAGE_SCN_MEM_WRITE,
                 remaining,
             ));
         }
 
         // Add the uninitialized data sections
-        let uninitialized_data_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::UninitializedData));
+        let uninitialized_data_sections = self.section_nodes.remove(&SectionKey::bss());
 
         let mut uninitialized_data_output_section = OutputSection::new(
             SectionName::from(".bss"),
-            ImageScn::CNT_UNINITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+            pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe::IMAGE_SCN_MEM_READ | pe::IMAGE_SCN_MEM_WRITE,
             Vec::new(),
         );
 
@@ -648,7 +607,9 @@ impl<'a> BuiltLinkGraph<'a> {
 
             output_sections.push(OutputSection::new(
                 name,
-                ImageScn::CNT_UNINITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+                pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA
+                    | pe::IMAGE_SCN_MEM_READ
+                    | pe::IMAGE_SCN_MEM_WRITE,
                 remaining,
             ));
         }
@@ -669,7 +630,7 @@ impl<'a> BuiltLinkGraph<'a> {
                 let mut output_section = match sections.first() {
                     Some(section) => OutputSection::new(
                         section.name(),
-                        section.characteristics(),
+                        section.flags(),
                         Vec::with_capacity(sections.len()),
                     ),
                     None => continue,
@@ -694,13 +655,11 @@ impl<'a> BuiltLinkGraph<'a> {
         let mut output_sections = Vec::with_capacity(section_count);
 
         // Add the code sections
-        let code_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::Code));
+        let code_sections = self.section_nodes.remove(&SectionKey::code());
 
         let mut code_output_section = OutputSection::new(
             SectionName::from(".text"),
-            ImageScn::CNT_CODE | ImageScn::MEM_EXECUTE | ImageScn::MEM_READ,
+            pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE | pe::IMAGE_SCN_MEM_READ,
             Vec::new(),
         );
 
@@ -722,13 +681,11 @@ impl<'a> BuiltLinkGraph<'a> {
         output_sections.push(code_output_section);
 
         // Add the data sections
-        let data_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::InitializedData));
+        let data_sections = self.section_nodes.remove(&SectionKey::data());
 
         let mut data_output_section = OutputSection::new(
             SectionName::from(".data"),
-            ImageScn::CNT_INITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+            pe::IMAGE_SCN_CNT_INITIALIZED_DATA | pe::IMAGE_SCN_MEM_READ | pe::IMAGE_SCN_MEM_WRITE,
             Vec::new(),
         );
 
@@ -750,13 +707,11 @@ impl<'a> BuiltLinkGraph<'a> {
         output_sections.push(data_output_section);
 
         // Add the uninitialized data sections
-        let uninitialized_data_sections = self
-            .section_nodes
-            .remove(&SectionCategory::Standard(SectionType::UninitializedData));
+        let uninitialized_data_sections = self.section_nodes.remove(&SectionKey::bss());
 
         let mut uninitialized_data_output_section = OutputSection::new(
             SectionName::from(".bss"),
-            ImageScn::CNT_UNINITIALIZED_DATA | ImageScn::MEM_READ | ImageScn::MEM_WRITE,
+            pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA | pe::IMAGE_SCN_MEM_READ | pe::IMAGE_SCN_MEM_WRITE,
             Vec::new(),
         );
 
@@ -803,7 +758,7 @@ impl<'a> BuiltLinkGraph<'a> {
 
                         OutputSection::new(
                             SectionName::from(*section_name),
-                            first_section.characteristics(),
+                            first_section.flags(),
                             Vec::with_capacity(sections.len()),
                         )
                     }

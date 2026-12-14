@@ -1,6 +1,6 @@
 use std::{cell::OnceCell, collections::BTreeMap};
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context, anyhow, bail};
 use indexmap::IndexMap;
 use log::debug;
 use object::{
@@ -9,26 +9,25 @@ use object::{
         IMAGE_REL_AMD64_ADDR64, IMAGE_REL_AMD64_REL32, IMAGE_REL_AMD64_REL32_5,
         IMAGE_REL_AMD64_SECREL, IMAGE_REL_AMD64_SECTION, IMAGE_REL_I386_ABSOLUTE,
         IMAGE_REL_I386_DIR32, IMAGE_REL_I386_DIR32NB, IMAGE_REL_I386_REL32, IMAGE_REL_I386_SECREL,
-        IMAGE_REL_I386_SECTION, IMAGE_SYM_CLASS_EXTERNAL, IMAGE_SYM_CLASS_STATIC,
-        IMAGE_SYM_TYPE_NULL,
+        IMAGE_REL_I386_SECTION, IMAGE_SYM_CLASS_STATIC,
     },
     write::coff::{Relocation, Writer},
 };
 
 use crate::{
     context::LinkerArena,
-    graph::node::{ImageScn, P2Align},
+    graph::node::{P2Align, SymbolNode, SymbolNodeType},
 };
 
-use super::node::{LibraryNode, SectionName, SectionNode, SectionNodeData, SymbolNodeType};
+use super::node::{LibraryNode, SectionName, SectionNode, SectionNodeData};
 
 /// An output section for the [`OutputGraph`].
 pub struct OutputSection<'arena, 'data> {
     /// The name of the output section
     pub name: SectionName<'arena>,
 
-    /// The section characteristics
-    pub characteristics: ImageScn,
+    /// The section characteristic flags
+    pub flags: pe::SectionFlags,
 
     /// The name of the output section in the COFF
     output_name: OnceCell<object::write::coff::Name>,
@@ -52,12 +51,12 @@ pub struct OutputSection<'arena, 'data> {
 impl<'arena, 'data> OutputSection<'arena, 'data> {
     pub fn new(
         name: impl Into<SectionName<'arena>>,
-        characteristics: ImageScn,
+        flags: pe::SectionFlags,
         nodes: Vec<&'arena SectionNode<'arena, 'data>>,
     ) -> OutputSection<'arena, 'data> {
         Self {
             name: name.into(),
-            characteristics: characteristics.output_flags(),
+            flags,
             output_name: OnceCell::new(),
             size_of_raw_data: 0,
             pointer_to_raw_data: 0,
@@ -77,7 +76,7 @@ pub struct OutputGraph<'a> {
     arena: &'a LinkerArena<'a>,
 
     /// Target architecture
-    machine: u16,
+    machine: pe::Machine,
 
     /// The list of output sections.
     output_sections: Vec<OutputSection<'a, 'a>>,
@@ -91,7 +90,7 @@ pub struct OutputGraph<'a> {
 
 impl<'a> OutputGraph<'a> {
     pub fn new(
-        machine: u16,
+        machine: pe::Machine,
         output_sections: Vec<OutputSection<'a, 'a>>,
         api_node: Option<&'a LibraryNode<'a, 'a>>,
         library_nodes: IndexMap<&'a str, &'a LibraryNode<'a, 'a>>,
@@ -127,7 +126,7 @@ impl<'a> OutputGraph<'a> {
 
             // Assign virtual addresses to each section
             for node in &output_section.nodes {
-                let node_align = node.alignment();
+                let node_align = P2Align::from(node.flags());
                 output_section.size_of_raw_data = output_section
                     .size_of_raw_data
                     .next_multiple_of(node_align.value());
@@ -147,14 +146,12 @@ impl<'a> OutputGraph<'a> {
             }
 
             // Set the alignment needed for the output section
-            output_section.characteristics = output_section.characteristics.with_align(align);
+            output_section.flags = output_section.flags.with_align(align.into());
         }
 
         // Reserve section data
         for section in self.output_sections.iter_mut() {
-            if !section
-                .characteristics
-                .contains(ImageScn::CNT_UNINITIALIZED_DATA)
+            if !section.flags.contains(pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA)
                 && section.size_of_raw_data > 0
             {
                 section.pointer_to_raw_data =
@@ -371,7 +368,9 @@ impl<'a> OutputGraph<'a> {
         }
 
         // Finish reserving COFF data
-        coff_writer.reserve_symtab_strtab();
+        coff_writer
+            .reserve_symtab_strtab()
+            .context("failed reserving data for output file")?;
 
         // Write out the file header
         coff_writer
@@ -393,7 +392,7 @@ impl<'a> OutputGraph<'a> {
                 }),
                 size_of_raw_data: output_section.size_of_raw_data,
                 pointer_to_raw_data: output_section.pointer_to_raw_data,
-                characteristics: output_section.characteristics.bits(),
+                characteristics: output_section.flags,
                 pointer_to_relocations: output_section.pointer_to_relocations,
                 number_of_relocations: output_section.number_of_relocations,
                 ..Default::default()
@@ -403,13 +402,11 @@ impl<'a> OutputGraph<'a> {
         // Write out the section data
         for section in &self.output_sections {
             if section.size_of_raw_data > 0
-                && !section
-                    .characteristics
-                    .contains(ImageScn::CNT_UNINITIALIZED_DATA)
+                && !section.flags.contains(pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA)
             {
                 coff_writer.write_section_align();
 
-                let alignment_byte = if section.characteristics.contains(ImageScn::CNT_CODE) {
+                let alignment_byte = if section.flags.contains(pe::IMAGE_SCN_CNT_CODE) {
                     0x90u8
                 } else {
                     0x00u8
@@ -485,6 +482,9 @@ impl<'a> OutputGraph<'a> {
             }
         }
 
+        let section_number =
+            |section_index: usize| pe::SymbolSection((section_index + 1).try_into().unwrap());
+
         // Write out symbols defined in sections
         for (section_index, output_section) in self.output_sections.iter().enumerate() {
             // Write the section symbol
@@ -496,8 +496,8 @@ impl<'a> OutputGraph<'a> {
                     )
                 }),
                 value: 0,
-                section_number: (section_index + 1).try_into().unwrap(),
-                typ: IMAGE_SYM_TYPE_NULL,
+                section_number: section_number(section_index),
+                typ: pe::IMAGE_SYM_TYPE_NULL.into(),
                 storage_class: IMAGE_SYM_CLASS_STATIC,
                 number_of_aux_symbols: 1,
             });
@@ -509,7 +509,7 @@ impl<'a> OutputGraph<'a> {
                 // The object crate will calculate the checksum
                 check_sum: 0,
                 number: (section_index + 1).try_into().unwrap(),
-                selection: 0,
+                selection: pe::ComdatSelection(0),
             });
 
             for section_node in &output_section.nodes {
@@ -526,10 +526,10 @@ impl<'a> OutputGraph<'a> {
                                 )
                             }),
                             value: definition.weight().address() + section_node.virtual_address(),
-                            section_number: (section_index + 1).try_into().unwrap(),
+                            section_number: section_number(section_index),
                             typ: match symbol.typ() {
-                                SymbolNodeType::Value(typ) => typ,
-                                _ => unreachable!(),
+                                SymbolNodeType::Value(v) => v,
+                                o => unreachable!("symbol node {} type '{o:?}' should be a PE symbol type for defined symbols", symbol.name().demangle()),
                             },
                             storage_class: symbol.storage_class(),
                             number_of_aux_symbols: 0,
@@ -539,60 +539,38 @@ impl<'a> OutputGraph<'a> {
             }
         }
 
+        let make_output_undef = |symbol: &SymbolNode| object::write::coff::Symbol {
+            name: symbol.output_name().get().copied().unwrap_or_else(|| {
+                panic!(
+                    "symbol {} never had the name reserved in the output COFF",
+                    symbol.name().demangle()
+                )
+            }),
+            value: 0,
+            section_number: pe::IMAGE_SYM_UNDEFINED,
+            typ: pe::IMAGE_SYM_TYPE_NULL.into(),
+            storage_class: symbol.storage_class(),
+            number_of_aux_symbols: 0,
+        };
+
         // Write out API imported symbols
         if let Some(api_node) = self.api_node {
             for import in api_node.imports() {
                 let symbol = import.source();
-                coff_writer.write_symbol(object::write::coff::Symbol {
-                    name: symbol.output_name().get().copied().unwrap_or_else(|| {
-                        panic!(
-                            "symbol {} never had the name reserved in the output COFF",
-                            symbol.name().demangle()
-                        )
-                    }),
-                    value: 0,
-                    section_number: 0,
-                    typ: 0,
-                    storage_class: IMAGE_SYM_CLASS_EXTERNAL,
-                    number_of_aux_symbols: 0,
-                });
+                coff_writer.write_symbol(make_output_undef(symbol));
             }
         }
 
         // Write out local undefined symbols
         for symbol in local_undefined.values() {
-            coff_writer.write_symbol(object::write::coff::Symbol {
-                name: symbol.output_name().get().copied().unwrap_or_else(|| {
-                    panic!(
-                        "symbol {} never had the name reserved in the output COFF",
-                        symbol.name().demangle()
-                    )
-                }),
-                value: 0,
-                section_number: 0,
-                typ: 0,
-                storage_class: IMAGE_SYM_CLASS_EXTERNAL,
-                number_of_aux_symbols: 0,
-            });
+            coff_writer.write_symbol(make_output_undef(symbol));
         }
 
         // Write out library imported symbols
         for library in self.library_nodes.values() {
             for import in library.imports() {
                 let symbol = import.source();
-                coff_writer.write_symbol(object::write::coff::Symbol {
-                    name: symbol.output_name().get().copied().unwrap_or_else(|| {
-                        panic!(
-                            "symbol {} never had the name reserved in the output COFF",
-                            symbol.name().demangle()
-                        )
-                    }),
-                    value: 0,
-                    section_number: 0,
-                    typ: 0,
-                    storage_class: IMAGE_SYM_CLASS_EXTERNAL,
-                    number_of_aux_symbols: 0,
-                });
+                coff_writer.write_symbol(make_output_undef(symbol));
             }
         }
 
@@ -706,9 +684,9 @@ impl<'a> OutputGraph<'a> {
                         )
                     };
 
-                    let unsupported_relocation_error = |typ: u16| {
+                    let unsupported_relocation_error = |typ: pe::RelocationType| {
                         anyhow!(
-                            "{}: unsupported relocation type '{typ:#x}' at '{}+{:#x}",
+                            "{}: unsupported relocation type '{typ}' at '{}+{:#x}",
                             section_node.coff(),
                             section_node.name(),
                             reloc.address(),
@@ -726,8 +704,10 @@ impl<'a> OutputGraph<'a> {
                             IMAGE_REL_AMD64_ADDR32NB => {
                                 add32(data, target as u32)?;
                             }
-                            IMAGE_REL_AMD64_REL32..=IMAGE_REL_AMD64_REL32_5 => {
-                                let addend = typ;
+                            o if (IMAGE_REL_AMD64_REL32.0..=IMAGE_REL_AMD64_REL32_5.0)
+                                .contains(&o.0) =>
+                            {
+                                let addend = typ.0;
                                 add32(
                                     data,
                                     target.wrapping_sub(address).wrapping_sub(addend.into()) as u32,

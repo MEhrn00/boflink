@@ -1,6 +1,6 @@
 use std::str::Utf8Error;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use object::{
     coff::CoffFile,
     pe::{self, IMAGE_FILE_MACHINE_UNKNOWN},
@@ -63,11 +63,14 @@ impl From<object::read::coff::ImportType> for ImportType {
     }
 }
 
+// TODO: Remove this since the changes added in
+// https://github.com/gimli-rs/object/commit/119f48ace38d1cab8e5653489acde1452da8384b
+// implements all of the needed features.
 /// A short COFF member from import libraries.
 #[derive(Debug, Clone)]
 pub struct ImportFile<'a> {
     /// The imported symbol file machine
-    pub machine: u16,
+    pub machine: pe::Machine,
 
     /// The public symbol name.
     pub symbol: &'a str,
@@ -98,7 +101,7 @@ impl<'a> ImportFile<'a> {
     pub fn parse(data: &'a [u8]) -> anyhow::Result<Self> {
         let parsed = object::read::coff::ImportFile::parse(data)?;
         Ok(Self {
-            machine: arch_to_machine(parsed.architecture())?,
+            machine: parsed.import_header().machine.get(object::LittleEndian),
             symbol: std::str::from_utf8(parsed.symbol())
                 .context("symbol field value could not be parsed")?,
             dll: std::str::from_utf8(parsed.dll())
@@ -112,21 +115,12 @@ impl<'a> ImportFile<'a> {
     }
 }
 
-pub fn arch_to_machine(arch: object::Architecture) -> anyhow::Result<u16> {
-    Ok(match arch {
-        object::Architecture::Unknown => pe::IMAGE_FILE_MACHINE_UNKNOWN,
-        object::Architecture::X86_64 => pe::IMAGE_FILE_MACHINE_AMD64,
-        object::Architecture::I386 => pe::IMAGE_FILE_MACHINE_I386,
-        object::Architecture::Aarch64 => pe::IMAGE_FILE_MACHINE_ARM64,
-        object::Architecture::Arm => pe::IMAGE_FILE_MACHINE_ARM,
-        o => bail!("invalid or unsupported architecture '{o:?}'"),
-    })
-}
-
+// TODO: Change this to use [`object::pe::ImportObjectHeader::parse()`]
+// since it correctly handles COFF big object file cases.
 pub fn object_is_import_file(data: impl AsRef<[u8]>) -> bool {
     use std::mem::size_of_val;
 
     data.as_ref()
         .get(..size_of_val(&IMAGE_FILE_MACHINE_UNKNOWN))
-        .is_some_and(|magic| magic == IMAGE_FILE_MACHINE_UNKNOWN.to_le_bytes())
+        .is_some_and(|magic| magic == IMAGE_FILE_MACHINE_UNKNOWN.0.to_le_bytes())
 }

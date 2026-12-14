@@ -16,175 +16,12 @@ use super::CoffNode;
 /// flags
 const IMAGE_SCN_ALIGN_SHIFT: u32 = 20;
 
-/// The types of sections
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SectionType {
-    /// Executable code
-    Code,
+/// Mask value for extracting `IMAGE_SCN_CNT_*` flags.
+const IMAGE_SCN_CNT_MASK: pe::SectionFlags = pe::SectionFlags(0xe0);
 
-    /// Initialized data
-    InitializedData,
-
-    /// Uninitialized data
-    UninitializedData,
-
-    /// Exception unwind information
-    ExceptionUnwind,
-
-    /// Exception information
-    Exception,
-
-    /// Read-only initialized data
-    ReadOnlyData,
-
-    /// CLR metadata
-    ClrMetadata,
-
-    /// Section contains precompiled debug types
-    PrecompiledDebugTypes,
-
-    /// Section contains debug symbols
-    DebugSymbols,
-
-    /// Section contains debug types
-    DebugTypes,
-
-    /// Section contains linker options
-    LinkerOptions,
-
-    /// Section contains export tables
-    ExportTables,
-
-    /// Section contains import tables
-    ImportTables,
-
-    /// Resource directory
-    ResourceDirectory,
-
-    /// GP-relative uninitialized data
-    GPRelUninitialized,
-
-    /// GP-relative initialized data
-    GPRelInitialized,
-
-    /// GP-relative read-only data
-    GPRelReadOnly,
-
-    /// Registered exception handler data
-    RegisteredExceptionHandler,
-
-    /// Thread-local storage
-    Tls,
-
-    /// Other type of section
-    Other,
-}
-
-impl SectionType {
-    fn from_name_and_flags(name: SectionName<'_>, scn_flags: ImageScn) -> SectionType {
-        if !name.as_str().starts_with('.') {
-            return Self::Other;
-        }
-
-        let group_name = name.group_name();
-        let oflags = scn_flags.output_flags();
-
-        let code = ImageScn::CNT_CODE;
-        let data = ImageScn::CNT_INITIALIZED_DATA;
-        let bss = ImageScn::CNT_UNINITIALIZED_DATA;
-        let r = ImageScn::MEM_READ;
-        let w = ImageScn::MEM_WRITE;
-        let x = ImageScn::MEM_EXECUTE;
-        let discard = ImageScn::MEM_DISCARDABLE;
-
-        let flags = |v: ImageScn| -> bool { oflags.contains(v) };
-
-        if scn_flags.contains(ImageScn::LNK_INFO) {
-            // Linker Options (.drectve)
-            if group_name == ".drectve" {
-                return SectionType::LinkerOptions;
-            }
-
-            if group_name == ".cormeta" {
-                return SectionType::ClrMetadata;
-            }
-
-            return SectionType::Other;
-        }
-
-        if scn_flags.contains(ImageScn::GPREL) {
-            if flags(bss | r | w) && group_name == ".sbss" {
-                return SectionType::GPRelUninitialized;
-            }
-            if flags(data | r | w) && group_name == ".sdata" {
-                return SectionType::GPRelInitialized;
-            }
-            if flags(data | r) && group_name == ".srdata" {
-                return SectionType::GPRelReadOnly;
-            }
-            return SectionType::Other;
-        }
-
-        // Code (.text)
-        if flags(code | r | x) && group_name == ".text" {
-            return SectionType::Code;
-        }
-
-        // Initialized data (.data)
-        if flags(data | r | w) && group_name == ".data" {
-            return SectionType::InitializedData;
-        }
-
-        // Uninitialized data (.bss)
-        if flags(bss | r | w) && group_name == ".bss" {
-            return SectionType::UninitializedData;
-        }
-
-        // Read only (.rdata)
-        if flags(data | r) && group_name == ".rdata" {
-            return SectionType::ReadOnlyData;
-        }
-
-        // Exception (.pdata)
-        if flags(data | r) && group_name == ".pdata" {
-            return SectionType::Exception;
-        }
-
-        // Unwind (.xdata)
-        if flags(data | r) && group_name == ".xdata" {
-            return SectionType::ExceptionUnwind;
-        }
-
-        // Debug Symbols (.debug$S)
-        if flags(discard | data | r) && group_name == ".debug$S" {
-            return SectionType::DebugSymbols;
-        }
-
-        // Import tables (.idata)
-        if flags(data | r | w) && group_name == ".idata" {
-            return SectionType::ImportTables;
-        }
-
-        // TLS (.tls)
-        if flags(data | r | w) && group_name == ".tls" {
-            return SectionType::Tls;
-        }
-
-        if flags(discard | data | r) && group_name == ".debug$P" {
-            return SectionType::PrecompiledDebugTypes;
-        }
-
-        if flags(discard | data | r) && group_name == ".debug$T" {
-            return SectionType::PrecompiledDebugTypes;
-        }
-
-        if flags(data | r) && group_name == ".rsrc" {
-            return SectionType::ResourceDirectory;
-        }
-
-        Self::Other
-    }
-}
+/// Mask value for extracting the upper `IMAGE_SCN_MEM_*` flags. This excludes
+/// the lower reserved ones.
+const IMAGE_SCN_MEM_MASK: pe::SectionFlags = pe::SectionFlags(0xfe000000);
 
 /// A section node in the graph.
 pub struct SectionNode<'arena, 'data> {
@@ -209,8 +46,8 @@ pub struct SectionNode<'arena, 'data> {
     /// The name of the section.
     name: SectionName<'arena>,
 
-    /// The characteristics of the section.
-    characteristics: ImageScn,
+    /// The section characteristic flags.
+    flags: pe::SectionFlags,
 
     /// The section data.
     data: Cell<SectionNodeData<'arena>>,
@@ -222,13 +59,13 @@ pub struct SectionNode<'arena, 'data> {
     ///
     /// This can be kept as a `OnceCell` unless the section name or section
     /// characteristics get wrapped in a Cell.
-    kind: OnceCell<SectionType>,
+    kind: OnceCell<SectionCategory>,
 }
 
 impl<'arena, 'data> SectionNode<'arena, 'data> {
     pub fn new(
         name: impl Into<SectionName<'arena>>,
-        characteristics: ImageScn,
+        flags: pe::SectionFlags,
         data: SectionNodeData<'arena>,
         checksum: u32,
         coff: &'arena CoffNode<'data>,
@@ -241,7 +78,7 @@ impl<'arena, 'data> SectionNode<'arena, 'data> {
             discarded: Cell::new(false),
             coff,
             data: Cell::new(data),
-            characteristics,
+            flags,
             checksum: Cell::from(checksum),
             name: name.into(),
             kind: OnceCell::new(),
@@ -261,7 +98,7 @@ impl<'arena, 'data> SectionNode<'arena, 'data> {
     /// If this is a code section, attempts to find the associated .pdata section
     /// with the exception information.
     pub fn find_associated_pdata_section(&self) -> Option<&'arena SectionNode<'arena, 'data>> {
-        if !self.characteristics.contains(ImageScn::CNT_CODE) {
+        if !self.flags.contains(pe::IMAGE_SCN_CNT_CODE) {
             return None;
         }
 
@@ -395,7 +232,7 @@ impl<'arena, 'data> SectionNode<'arena, 'data> {
 
     /// Returns `true` if this is a COMDAT section.
     pub fn is_comdat(&self) -> bool {
-        self.characteristics.contains(ImageScn::LNK_COMDAT)
+        self.flags.contains(pe::IMAGE_SCN_LNK_COMDAT)
     }
 
     /// Returns the name of the section.
@@ -403,14 +240,9 @@ impl<'arena, 'data> SectionNode<'arena, 'data> {
         self.name
     }
 
-    /// Returns the characteristics flags associated with this section.
-    pub fn characteristics(&self) -> ImageScn {
-        self.characteristics
-    }
-
-    /// Returns the section alignment from the section flags
-    pub fn alignment(&self) -> P2Align {
-        self.characteristics.alignment()
+    /// Returns the characteristic flags associated with this section.
+    pub fn flags(&self) -> pe::SectionFlags {
+        self.flags
     }
 
     /// Returns the data associated with this section.
@@ -446,10 +278,10 @@ impl<'arena, 'data> SectionNode<'arena, 'data> {
     }
 
     /// Returns the type of section.
-    pub fn typ(&self) -> SectionType {
+    pub fn typ(&self) -> SectionCategory {
         *self
             .kind
-            .get_or_init(|| SectionType::from_name_and_flags(self.name(), self.characteristics()))
+            .get_or_init(|| SectionCategory::from_name_and_flags(self.name(), self.flags()))
     }
 
     /// Returns `true` if this is a section with GCC metadata.
@@ -464,7 +296,7 @@ impl std::fmt::Debug for SectionNode<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SectionNode")
             .field("name", &self.name)
-            .field("characteristics", &self.characteristics)
+            .field("characteristics", &self.flags)
             .field("virtual_address", &self.virtual_address)
             .field("discarded", &self.discarded)
             .field("checksum", &self.checksum)
@@ -473,6 +305,8 @@ impl std::fmt::Debug for SectionNode<'_, '_> {
     }
 }
 
+// TODO: Make this a wrapper around an unsized `[u8]`. Use `BStr` to handle
+// display impl.
 /// A section name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SectionName<'data>(&'data str);
@@ -512,77 +346,241 @@ impl std::fmt::Display for SectionName<'_> {
     }
 }
 
-/// Section node characteristic bit flags
+/// The section data.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct ImageScn(u32);
-
-bitflags::bitflags! {
-    impl ImageScn: u32 {
-        const TYPE_NO_PAD = pe::IMAGE_SCN_TYPE_NO_PAD;
-        const CNT_CODE = pe::IMAGE_SCN_CNT_CODE;
-        const CNT_INITIALIZED_DATA = pe::IMAGE_SCN_CNT_INITIALIZED_DATA;
-        const CNT_UNINITIALIZED_DATA = pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA;
-        const LNK_OTHER = pe::IMAGE_SCN_LNK_OTHER;
-        const LNK_INFO = pe::IMAGE_SCN_LNK_INFO;
-        const LNK_REMOVE = pe::IMAGE_SCN_LNK_REMOVE;
-        const LNK_COMDAT = pe::IMAGE_SCN_LNK_COMDAT;
-        const GPREL = pe::IMAGE_SCN_GPREL;
-        const MEM_PURGEABLE = pe::IMAGE_SCN_MEM_PURGEABLE;
-        const MEM_LOCKED = pe::IMAGE_SCN_MEM_LOCKED;
-        const MEM_PRELOAD = pe::IMAGE_SCN_MEM_PRELOAD;
-        const LNK_NRELOC_OVFL = pe::IMAGE_SCN_LNK_NRELOC_OVFL;
-        const MEM_DISCARDABLE = pe::IMAGE_SCN_MEM_DISCARDABLE;
-        const MEM_NOT_CACHED = pe::IMAGE_SCN_MEM_NOT_CACHED;
-        const MEM_NOT_PAGED = pe::IMAGE_SCN_MEM_NOT_PAGED;
-        const MEM_SHARED = pe::IMAGE_SCN_MEM_SHARED;
-        const MEM_EXECUTE = pe::IMAGE_SCN_MEM_EXECUTE;
-        const MEM_READ = pe::IMAGE_SCN_MEM_READ;
-        const MEM_WRITE = pe::IMAGE_SCN_MEM_WRITE;
-        const _ = !0;
-    }
+pub enum SectionNodeData<'arena> {
+    Initialized(&'arena [u8]),
+    Uninitialized(u32),
 }
 
-impl ImageScn {
-    /// Returns the alignment portion of the section flags.
-    pub fn alignment(&self) -> P2Align {
-        if self.contains(Self::TYPE_NO_PAD) {
-            P2Align::zeroed()
-        } else {
-            let v = (self.0 & pe::IMAGE_SCN_ALIGN_MASK) >> IMAGE_SCN_ALIGN_SHIFT;
-            if v > 0 {
-                P2Align((v - 1) as u8)
-            } else {
-                P2Align(0)
-            }
+impl SectionNodeData<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Initialized(data) => data.len(),
+            Self::Uninitialized(size) => *size as usize,
         }
     }
 
-    /// Returns a new set of flags without any alignment value.
-    pub fn without_align(self) -> Self {
-        Self(self.0 & !pe::IMAGE_SCN_ALIGN_MASK)
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Key for partitioning output sections.
+///
+/// # Note
+/// This determines output section ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SectionKey<'a> {
+    /// A standard section
+    Standard(SectionCategory),
+
+    /// Other type of section
+    Other {
+        name: SectionName<'a>,
+        oflags: pe::SectionFlags,
+    },
+}
+
+impl<'a> SectionKey<'a> {
+    pub fn new(name: SectionName<'a>, flags: pe::SectionFlags) -> Self {
+        match SectionCategory::from_name_and_flags(name, flags) {
+            SectionCategory::Other => Self::Other {
+                name,
+                oflags: flags & (IMAGE_SCN_CNT_MASK | IMAGE_SCN_MEM_MASK),
+            },
+            o => Self::Standard(o),
+        }
     }
 
-    /// Returns a new set of flags with the specified alignment.
-    pub fn with_align(self, align: P2Align) -> Self {
-        let align_flags = ((align.0 as u32) + 1) << IMAGE_SCN_ALIGN_SHIFT;
-        Self(self.without_align().0 | align_flags)
+    pub const fn code() -> Self {
+        Self::Standard(SectionCategory::Code)
     }
 
-    /// Returns a new set of flags with only the `IMAGE_SCN_CNT_*` flags set.
-    pub fn contents_flags(self) -> Self {
-        Self(self.0 & 0xe0)
+    pub const fn data() -> Self {
+        Self::Standard(SectionCategory::InitializedData)
     }
 
-    /// Returns a new set of flags with only the `IMAGE_SCN_MEM_*` flags set.
-    pub fn memory_flags(self) -> Self {
-        Self(self.0 & 0xfe000000)
+    pub const fn bss() -> Self {
+        Self::Standard(SectionCategory::UninitializedData)
     }
+}
 
-    /// Returns the output section flags for this set of section flags.
-    ///
-    /// This is `self.memory_flags() | self.contents_flags()`
-    pub fn output_flags(self) -> Self {
-        self.memory_flags() | self.contents_flags()
+// TODO: Merge this in with the [`SectionKey`] enum.
+/// Categorized section types.
+///
+/// # Important
+/// Output sections are ordered based on the ordering of this enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SectionCategory {
+    /// Executable code
+    Code,
+
+    /// Initialized data
+    InitializedData,
+
+    /// Uninitialized data
+    UninitializedData,
+
+    /// Exception unwind information
+    ExceptionUnwind,
+
+    /// Exception information
+    Exception,
+
+    /// Read-only initialized data
+    ReadOnlyData,
+
+    /// CLR metadata
+    ClrMetadata,
+
+    /// Section contains precompiled debug types
+    PrecompiledDebugTypes,
+
+    /// Section contains debug symbols
+    DebugSymbols,
+
+    /// Section contains debug types
+    DebugTypes,
+
+    /// Section contains linker options
+    LinkerOptions,
+
+    /// Section contains export tables
+    ExportTables,
+
+    /// Section contains import tables
+    ImportTables,
+
+    /// Resource directory
+    ResourceDirectory,
+
+    /// GP-relative uninitialized data
+    GPRelUninitialized,
+
+    /// GP-relative initialized data
+    GPRelInitialized,
+
+    /// GP-relative read-only data
+    GPRelReadOnly,
+
+    /// Registered exception handler data
+    RegisteredExceptionHandler,
+
+    /// Thread-local storage
+    Tls,
+
+    /// Other type of section
+    Other,
+}
+
+impl SectionCategory {
+    pub fn from_name_and_flags(name: SectionName<'_>, flags: pe::SectionFlags) -> SectionCategory {
+        // All reserved section names start with a `.` so bail early if this is
+        // a weird name
+        if !name.as_str().starts_with('.') {
+            return Self::Other;
+        }
+
+        let group_name = name.group_name();
+        // Extracted flags that are only relevant for output sections.
+        let oflags = flags & (IMAGE_SCN_MEM_MASK | IMAGE_SCN_CNT_MASK);
+
+        let code = pe::IMAGE_SCN_CNT_CODE;
+        let data = pe::IMAGE_SCN_CNT_INITIALIZED_DATA;
+        let bss = pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA;
+        let r = pe::IMAGE_SCN_MEM_READ;
+        let w = pe::IMAGE_SCN_MEM_WRITE;
+        let x = pe::IMAGE_SCN_MEM_EXECUTE;
+        let discard = pe::IMAGE_SCN_MEM_DISCARDABLE;
+
+        let has_flags = |v: pe::SectionFlags| -> bool { flags.contains(v) };
+        let has_oflags = |v: pe::SectionFlags| -> bool { oflags.contains(v) };
+
+        if has_flags(pe::IMAGE_SCN_LNK_INFO) {
+            // Linker Options (.drectve)
+            if group_name == ".drectve" {
+                return SectionCategory::LinkerOptions;
+            }
+
+            if group_name == ".cormeta" {
+                return SectionCategory::ClrMetadata;
+            }
+
+            return SectionCategory::Other;
+        }
+
+        if has_flags(pe::IMAGE_SCN_GPREL) {
+            if has_flags(bss | r | w) && group_name == ".sbss" {
+                return SectionCategory::GPRelUninitialized;
+            }
+            if has_flags(data | r | w) && group_name == ".sdata" {
+                return SectionCategory::GPRelInitialized;
+            }
+            if has_flags(data | r) && group_name == ".srdata" {
+                return SectionCategory::GPRelReadOnly;
+            }
+            return SectionCategory::Other;
+        }
+
+        // Code (.text)
+        if has_oflags(code | r | x) && group_name == ".text" {
+            return SectionCategory::Code;
+        }
+
+        // Initialized data (.data)
+        if has_oflags(data | r | w) && group_name == ".data" {
+            return SectionCategory::InitializedData;
+        }
+
+        // Uninitialized data (.bss)
+        if has_oflags(bss | r | w) && group_name == ".bss" {
+            return SectionCategory::UninitializedData;
+        }
+
+        // Read only (.rdata)
+        if has_oflags(data | r) && group_name == ".rdata" {
+            return SectionCategory::ReadOnlyData;
+        }
+
+        // Exception (.pdata)
+        if has_oflags(data | r) && group_name == ".pdata" {
+            return SectionCategory::Exception;
+        }
+
+        // Unwind (.xdata)
+        if has_oflags(data | r) && group_name == ".xdata" {
+            return SectionCategory::ExceptionUnwind;
+        }
+
+        // Debug Symbols (.debug$S)
+        if has_oflags(discard | data | r) && group_name == ".debug$S" {
+            return SectionCategory::DebugSymbols;
+        }
+
+        // Import tables (.idata)
+        if has_oflags(data | r | w) && group_name == ".idata" {
+            return SectionCategory::ImportTables;
+        }
+
+        // TLS (.tls)
+        if has_oflags(data | r | w) && group_name == ".tls" {
+            return SectionCategory::Tls;
+        }
+
+        if has_oflags(discard | data | r) && group_name == ".debug$P" {
+            return SectionCategory::PrecompiledDebugTypes;
+        }
+
+        if has_oflags(discard | data | r) && group_name == ".debug$T" {
+            return SectionCategory::DebugTypes;
+        }
+
+        if has_oflags(data | r) && group_name == ".rsrc" {
+            return SectionCategory::ResourceDirectory;
+        }
+
+        Self::Other
     }
 }
 
@@ -627,35 +625,24 @@ impl P2Align {
     }
 }
 
-impl std::fmt::Display for P2Align {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.value().fmt(f)
-    }
-}
-
-impl std::fmt::LowerHex for P2Align {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.value().fmt(f)
-    }
-}
-
-/// The section data.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum SectionNodeData<'arena> {
-    Initialized(&'arena [u8]),
-    Uninitialized(u32),
-}
-
-impl SectionNodeData<'_> {
-    pub fn len(&self) -> usize {
-        match self {
-            Self::Initialized(data) => data.len(),
-            Self::Uninitialized(size) => *size as usize,
+impl From<pe::SectionFlags> for P2Align {
+    fn from(value: pe::SectionFlags) -> Self {
+        if value.contains(pe::IMAGE_SCN_TYPE_NO_PAD) {
+            Self::zeroed()
+        } else {
+            let value = value.align().0 >> IMAGE_SCN_ALIGN_SHIFT;
+            if value > 0 {
+                Self((value - 1) as u8)
+            } else {
+                Self(0)
+            }
         }
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+impl From<P2Align> for pe::SectionFlags {
+    fn from(value: P2Align) -> Self {
+        pe::SectionFlags::default().with_align(pe::SectionFlags(value.value()))
     }
 }
 

@@ -85,28 +85,28 @@ impl<'a> std::default::Default for ApiSymbols<'a> {
 
 impl<'a> ApiSymbols<'a> {
     /// Creates a new [`ApiSymbols`] but using the Beacon API symbols.
-    pub fn beacon(bump: &'a Bump, architecture: u16) -> ApiSymbols<'a> {
+    pub fn beacon(bump: &'a Bump, machine: pe::Machine) -> ApiSymbols<'a> {
         let mut symbols = HashMap::with_capacity(BEACONAPI_SYMBOLS.len() * 2);
 
-        if architecture == pe::IMAGE_FILE_MACHINE_I386 {
+        if machine == pe::IMAGE_FILE_MACHINE_I386 {
             for &name in BEACONAPI_SYMBOLS {
                 let mangled = &*bump.alloc_str(&format!("_{name}"));
 
                 // Add plain symbol name
-                symbols.insert(mangled, make_import_member(architecture, mangled, name));
+                symbols.insert(mangled, make_import_member(machine, mangled, name));
 
                 // Add declspec name
                 let declspec = &*bump.alloc_str(&format!("__imp_{mangled}"));
-                symbols.insert(declspec, make_import_member(architecture, mangled, name));
+                symbols.insert(declspec, make_import_member(machine, mangled, name));
             }
         } else {
             for &name in BEACONAPI_SYMBOLS {
                 // Add plain symbol name
-                symbols.insert(name, make_import_member(architecture, name, name));
+                symbols.insert(name, make_import_member(machine, name, name));
 
                 // Add declspec names
                 let declspec = &*bump.alloc_str(&format!("__imp_{name}"));
-                symbols.insert(declspec, make_import_member(architecture, name, name));
+                symbols.insert(declspec, make_import_member(machine, name, name));
             }
         }
 
@@ -153,7 +153,7 @@ impl<'a> ApiSymbols<'a> {
 }
 
 const fn make_import_member<'a>(
-    machine: u16,
+    machine: pe::Machine,
     symbol: &'a str,
     import_name: &'a str,
 ) -> ImportFile<'a> {

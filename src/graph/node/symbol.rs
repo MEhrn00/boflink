@@ -6,16 +6,16 @@ use std::{
 
 use object::{
     ComdatKind,
-    coff::{CoffHeader, ImageSymbol},
+    coff::{CoffHeader, Symbol},
     pe,
 };
 
 use crate::graph::edge::{
     DefinitionEdge, EdgeList, EdgeListIter, ImportEdge, IncomingEdges, OutgoingEdges,
-    RelocationEdge, WeakDefaultEdge, WeakDefaultSearch,
+    RelocationEdge, WeakDefaultEdge,
 };
 
-use super::{SectionNode, SectionType};
+use super::SectionNode;
 
 /// A symbol node in the graph.
 pub struct SymbolNode<'arena, 'data> {
@@ -41,7 +41,7 @@ pub struct SymbolNode<'arena, 'data> {
     name: BorrowedSymbolName<'arena>,
 
     /// The storage class of the symbol.
-    storage_class: u8,
+    storage_class: pe::SymbolClass,
 
     /// If this is a section symbol.
     section: bool,
@@ -53,7 +53,7 @@ pub struct SymbolNode<'arena, 'data> {
 impl<'arena, 'data> SymbolNode<'arena, 'data> {
     pub fn new(
         name: impl Into<BorrowedSymbolName<'arena>>,
-        storage_class: u8,
+        storage_class: pe::SymbolClass,
         section: bool,
         typ: SymbolNodeType,
     ) -> SymbolNode<'arena, 'data> {
@@ -71,11 +71,11 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
         }
     }
 
-    pub fn try_from_symbol<'file, C: CoffHeader>(
+    pub fn from_symbol<'file, C: CoffHeader>(
         name: impl Into<BorrowedSymbolName<'arena>>,
-        coff_symbol: &'arena C::ImageSymbol,
-    ) -> anyhow::Result<SymbolNode<'arena, 'data>> {
-        Ok(Self {
+        coff_symbol: &'arena C::Symbol,
+    ) -> SymbolNode<'arena, 'data> {
+        Self {
             definition_edges: EdgeList::new(),
             import_edges: EdgeList::new(),
             relocation_edges: EdgeList::new(),
@@ -90,7 +90,7 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
                 pe::IMAGE_SYM_DEBUG => SymbolNodeType::Debug,
                 _ => SymbolNodeType::Value(coff_symbol.typ()),
             }),
-        })
+        }
     }
 
     /// Returns the list of adjacent outgoing definition edges for this symbol
@@ -140,7 +140,7 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
     }
 
     /// Returns the storage class of the symbol.
-    pub fn storage_class(&self) -> u8 {
+    pub fn storage_class(&self) -> pe::SymbolClass {
         self.storage_class
     }
 
@@ -171,10 +171,15 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
                 .as_str()
                 .strip_prefix("$SG")
                 .is_some_and(|unprefixed| unprefixed.parse::<usize>().is_ok())
-            && self
-                .definitions()
-                .front()
-                .is_some_and(|definition| definition.target().typ() == SectionType::InitializedData)
+            && self.definitions().front().is_some_and(|definition| {
+                let section = definition.target();
+                section.name().as_str() == ".data"
+                    && section.flags().contains(
+                        pe::IMAGE_SCN_CNT_INITIALIZED_DATA
+                            | pe::IMAGE_SCN_MEM_READ
+                            | pe::IMAGE_SCN_MEM_WRITE,
+                    )
+            })
     }
 
     /// Returns `true` if this symbol has no references or all sections
@@ -293,7 +298,7 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
         for weak_edge in self.weak_defaults() {
             if weak_edge.target().is_strong_defined() {
                 return false;
-            } else if weak_edge.weight().search() == WeakDefaultSearch::Library {
+            } else if weak_edge.weight().search() == pe::IMAGE_WEAK_EXTERN_SEARCH_LIBRARY {
                 has_weak_library_search = true;
             }
         }
@@ -301,13 +306,13 @@ impl<'arena, 'data> SymbolNode<'arena, 'data> {
         has_weak_library_search
     }
 
-    /// Returns the type associated with this symbol.
+    /// Returns the symbol node type associated with this symbol.
     pub fn typ(&self) -> SymbolNodeType {
         self.typ.get()
     }
 
     /// Sets the type to the specified value for this symbol.
-    pub fn set_type(&self, val: u16) {
+    pub fn set_type(&self, val: pe::SymbolType) {
         self.typ.set(SymbolNodeType::Value(val));
     }
 
@@ -475,7 +480,16 @@ impl<T: Deref<Target = str>> std::fmt::Display for QuotedSymbolNameDemangler<'_,
     }
 }
 
-/// The type of symbol.
+/// The type of symbol for a node.
+///
+/// The graph creates separate definition edges for defined symbols. This symbol
+/// node type holds either [`SymbolNodeType::Debug`] if the symbol is a PE
+/// debug symbol without a definition or [`SymbolNodeType::Absolute`] if the
+/// symbol section is `IMAGE_SYM_ABSOLUTE`. The absolute case holds the `Value`
+/// field from the PE symbol.
+/// A [`SymbolNodeType::Value`] means that this symbol is neither a debug or
+/// absolute symbol so it holds the raw type value from the PE symbol `Type`
+/// field.
 #[derive(Debug, Copy, Clone)]
 pub enum SymbolNodeType {
     /// A debug symbol.
@@ -485,7 +499,7 @@ pub enum SymbolNodeType {
     Absolute(#[allow(unused)] u32),
 
     /// A defined symbol type value.
-    Value(u16),
+    Value(pe::SymbolType),
 }
 
 /// Iterator for symbol references.

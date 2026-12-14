@@ -7,7 +7,7 @@ use std::{
 
 use boflink_stdext::path::PathExt;
 use indexmap::IndexSet;
-use object::pe::{self, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386};
+use object::pe;
 use os_str_bytes::OsStrBytesExt;
 
 use crate::{
@@ -628,16 +628,9 @@ impl Emulation {
             None
         }
     }
-
-    pub fn into_machine(self) -> u16 {
-        match self {
-            Self::I386Pep => IMAGE_FILE_MACHINE_AMD64,
-            Self::I386Pe => IMAGE_FILE_MACHINE_I386,
-        }
-    }
 }
 
-impl From<Emulation> for u16 {
+impl From<Emulation> for pe::Machine {
     fn from(value: Emulation) -> Self {
         match value {
             Emulation::I386Pep => pe::IMAGE_FILE_MACHINE_AMD64,

@@ -31,7 +31,12 @@ impl FileSearcher {
         }
     }
 
-    pub fn find_library(&self, name: &OsStr, find_static: bool, machine: u16) -> Option<FoundFile> {
+    pub fn find_library(
+        &self,
+        name: &OsStr,
+        find_static: bool,
+        machine: pe::Machine,
+    ) -> Option<FoundFile> {
         if find_static {
             self.find_static_library(name, machine)
         } else {
@@ -39,7 +44,7 @@ impl FileSearcher {
         }
     }
 
-    pub fn find_dynamic_library(&self, name: &OsStr, machine: u16) -> Option<FoundFile> {
+    pub fn find_dynamic_library(&self, name: &OsStr, machine: pe::Machine) -> Option<FoundFile> {
         if let Some(name) = name.strip_prefix(":") {
             return self.find_file(name, machine);
         }
@@ -64,7 +69,7 @@ impl FileSearcher {
         )
     }
 
-    pub fn find_static_library(&self, name: &OsStr, machine: u16) -> Option<FoundFile> {
+    pub fn find_static_library(&self, name: &OsStr, machine: pe::Machine) -> Option<FoundFile> {
         if let Some(name) = name.strip_prefix(":") {
             return self.find_file(name, machine);
         }
@@ -78,11 +83,11 @@ impl FileSearcher {
         })
     }
 
-    pub fn find_file(&self, name: &OsStr, machine: u16) -> Option<FoundFile> {
+    pub fn find_file(&self, name: &OsStr, machine: pe::Machine) -> Option<FoundFile> {
         self.search_for(machine, [name].iter())
     }
 
-    fn search_for<I, N>(&self, machine: u16, names: I) -> Option<FoundFile>
+    fn search_for<I, N>(&self, machine: pe::Machine, names: I) -> Option<FoundFile>
     where
         I: Iterator<Item = N> + Clone,
         N: AsRef<OsStr>,
@@ -139,7 +144,7 @@ impl FileSearcher {
     }
 }
 
-fn machine_to_libdir(machine: u16) -> Option<&'static Path> {
+fn machine_to_libdir(machine: pe::Machine) -> Option<&'static Path> {
     Some(Path::new(match machine {
         pe::IMAGE_FILE_MACHINE_I386 => "lib32",
         pe::IMAGE_FILE_MACHINE_AMD64 => "lib64",

@@ -13,7 +13,7 @@ use bstr::ByteSlice;
 use log::{error, info, warn};
 use object::{
     Object, ObjectSymbol,
-    coff::{CoffFile, CoffHeader, ImageSymbol},
+    coff::{CoffFile, CoffHeader, Symbol},
     pe,
 };
 use os_str_bytes::OsStrBytesExt;
@@ -30,7 +30,7 @@ use crate::{
         },
     },
     coff::InputCoffFile,
-    context::{InputFlags, LinkContext, LinkerArena, display_machine},
+    context::{InputFlags, LinkContext, LinkerArena},
     directives::{LinkerDirective, parse_linker_directives},
     file_path::FilePath,
     file_search::FoundFile,
@@ -133,8 +133,7 @@ fn run_linker(mut cli: Cli) -> anyhow::Result<()> {
         pe::IMAGE_FILE_MACHINE_AMD64 | pe::IMAGE_FILE_MACHINE_I386 => (),
         o => {
             bail!(
-                "cannot detect target architecture from input files: unknown or unsupported machine '{}'",
-                display_machine(o)
+                "cannot detect target architecture from input files: unknown or unsupported machine '{o}'",
             );
         }
     }
@@ -253,7 +252,7 @@ fn read_positional_args<'a>(
 
                     let FoundFile { path, buffer } = ctx
                         .searcher
-                        .find_library(name, static_, 0)
+                        .find_library(name, static_, pe::IMAGE_FILE_MACHINE_UNKNOWN)
                         .with_context(find_error)?;
                     trace_input(ctx.options.trace, || path.display());
                     let path = Path::new(ctx.arena.os_strings.alloc(path.into_os_string()));
@@ -379,7 +378,7 @@ fn open_path<'a>(buffers: &'a Arena<Vec<u8>>, path: &Path) -> anyhow::Result<&'a
     Ok(buffers.alloc(buffer))
 }
 
-fn identify_target_architecture(ctx: &LinkContext) -> u16 {
+fn identify_target_architecture(ctx: &LinkContext) -> pe::Machine {
     if let Some(machine) = ctx.options.machine {
         return machine.into();
     }
@@ -392,7 +391,7 @@ fn identify_target_architecture(ctx: &LinkContext) -> u16 {
     pe::IMAGE_FILE_MACHINE_UNKNOWN
 }
 
-fn read_api_symbols<'a>(ctx: &mut LinkContext<'a>, machine: u16) -> anyhow::Result<()> {
+fn read_api_symbols<'a>(ctx: &mut LinkContext<'a>, machine: pe::Machine) -> anyhow::Result<()> {
     ctx.api_symbols = if let Some(custom_api) = open_custom_api(ctx) {
         let (path, buffer) = custom_api?;
         let api_archive = LinkArchive::parse(path, buffer)
@@ -418,7 +417,7 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
                 if e.kind() == std::io::ErrorKind::NotFound {
                     let FoundFile { path, buffer } = ctx
                         .searcher
-                        .find_dynamic_library(custom_api.as_ref(), 0)
+                        .find_dynamic_library(custom_api.as_ref(), pe::IMAGE_FILE_MACHINE_UNKNOWN)
                         .with_context(|| {
                             format!("unable to find --custom-api: {}", custom_api.display())
                         })?;
@@ -433,7 +432,7 @@ fn open_custom_api<'a>(ctx: &mut LinkContext<'a>) -> Option<anyhow::Result<(&'a 
     })
 }
 
-fn alloc_link_graph<'a>(ctx: &LinkContext<'a>, machine: u16) -> LinkGraph<'a> {
+fn alloc_link_graph<'a>(ctx: &LinkContext<'a>, machine: pe::Machine) -> LinkGraph<'a> {
     let mut coffs = 0usize;
     let mut sections = 0usize;
     let mut symbols = 0usize;
@@ -517,7 +516,7 @@ fn add_coff_file<'a>(
 
         let FoundFile { path, buffer } = ctx
             .searcher
-            .find_dynamic_library(defaultlib, 0)
+            .find_dynamic_library(defaultlib, pe::IMAGE_FILE_MACHINE_UNKNOWN)
             .with_context(|| {
                 format!(
                     "{}: unable to find library {}",

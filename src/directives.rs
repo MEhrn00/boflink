@@ -181,7 +181,7 @@ pub fn parse_linker_directives<'a>(
             .characteristics
             .get(object::LittleEndian);
 
-        if (flags & IMAGE_SCN_LNK_INFO) != 0
+        if flags.contains(IMAGE_SCN_LNK_INFO)
             && section.name_bytes().is_ok_and(|name| name == b".drectve")
         {
             let data = section.data().context("reading .drectve section data")?;

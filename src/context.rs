@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::HashSet,
     env,
     ffi::{OsStr, OsString},
@@ -9,7 +8,6 @@ use std::{
 use boflink_stdext::path::PathExt;
 use bumpalo::Bump;
 use indexmap::IndexSet;
-use object::pe;
 use typed_arena::Arena;
 
 use crate::{
@@ -236,21 +234,4 @@ fn make_searcher(options: &mut CliOptions) -> FileSearcher {
         .flat_map(|path| env::split_paths(path).map(|path| path.normalize_lexically_cpp()));
 
     FileSearcher::new(sysroot, cli_paths.chain(env_paths).collect::<IndexSet<_>>())
-}
-
-pub fn display_machine(machine: u16) -> Cow<'static, str> {
-    match machine {
-        pe::IMAGE_FILE_MACHINE_AMD64 => "IMAGE_FILE_MACHINE_UNKNOWN".into(),
-        pe::IMAGE_FILE_MACHINE_I386 => "IMAGE_FILE_MACHINE_I386".into(),
-        pe::IMAGE_FILE_MACHINE_ARM => "IMAGE_FILE_MACHINE_ARM".into(),
-        pe::IMAGE_FILE_MACHINE_ARM64 => "IMAGE_FILE_MACHINE_ARM64".into(),
-        pe::IMAGE_FILE_MACHINE_ARM64EC => "IMAGE_FILE_MACHINE_ARM64EC".into(),
-        pe::IMAGE_FILE_MACHINE_ARM64X => "IMAGE_FILE_MACHINE_ARM64X".into(),
-        pe::IMAGE_FILE_MACHINE_ARMNT => "IMAGE_FILE_MACHINE_ARMNT".into(),
-        pe::IMAGE_FILE_MACHINE_THUMB => "IMAGE_FILE_MACHINE_THUMB".into(),
-        pe::IMAGE_FILE_MACHINE_RISCV64 => "IMAGE_FILE_MACHINE_RISCV64".into(),
-        pe::IMAGE_FILE_MACHINE_RISCV32 => "IMAGE_FILE_MACHINE_RISCV32".into(),
-        pe::IMAGE_FILE_MACHINE_UNKNOWN => "IMAGE_FILE_MACHINE_UNKNOWN".into(),
-        o => Cow::Owned(format!("{o:#x}")),
-    }
 }

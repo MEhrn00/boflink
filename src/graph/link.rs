@@ -5,22 +5,22 @@ use std::{
     hash::{DefaultHasher, Hasher},
 };
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{anyhow, bail};
 use indexmap::{IndexMap, IndexSet};
 use log::warn;
 use object::{
     ComdatKind, Object, ObjectSection, ObjectSymbol, SectionIndex,
-    coff::{CoffFile, CoffHeader, ImageSymbol},
+    coff::{CoffFile, CoffHeader, Symbol},
     pe,
 };
 
 use crate::{
     coff::{ImportFile, ImportName},
-    context::{LinkerArena, display_machine},
+    context::LinkerArena,
     file_path::FilePath,
     graph::{
-        edge::{WeakDefaultEdgeWeight, WeakDefaultSearch},
-        node::{ImageScn, P2Align, SymbolName, SymbolNodeType},
+        edge::WeakDefaultEdgeWeight,
+        node::{P2Align, SymbolName, SymbolNodeType},
     },
 };
 
@@ -40,7 +40,7 @@ pub struct LinkGraph<'a> {
     pub(super) arena: &'a LinkerArena<'a>,
 
     /// Target architecture.
-    pub(super) machine: u16,
+    pub(super) machine: pe::Machine,
 
     /// List of section nodes in the graph.
     pub(super) section_nodes: Vec<&'a SectionNode<'a, 'a>>,
@@ -76,7 +76,7 @@ pub struct LinkGraph<'a> {
 impl<'a> LinkGraph<'a> {
     pub fn new(
         arena: &'a LinkerArena<'a>,
-        machine: u16,
+        machine: pe::Machine,
         section_count: usize,
         coff_count: usize,
         externals_count: usize,
@@ -109,9 +109,8 @@ impl<'a> LinkGraph<'a> {
         let machine = coff.coff_header().machine();
         if machine != self.machine {
             bail!(
-                "invalid architecture '{}', expected '{:?}'",
-                display_machine(machine),
-                display_machine(self.machine),
+                "invalid architecture '{machine}', expected '{}'",
+                self.machine,
             );
         }
 
@@ -138,16 +137,15 @@ impl<'a> LinkGraph<'a> {
             let coff_section = section.coff_section();
 
             let flags = coff_section.characteristics.get(object::LittleEndian);
-            let flags = ImageScn::from_bits_retain(flags);
 
-            let data = if flags.contains(ImageScn::CNT_UNINITIALIZED_DATA) {
+            let data = if flags.contains(pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA) {
                 let size = coff_section.size_of_raw_data.get(object::LittleEndian);
                 SectionNodeData::Uninitialized(size)
             } else {
                 SectionNodeData::Initialized(section.data()?)
             };
 
-            if flags.contains(ImageScn::LNK_COMDAT) {
+            if flags.contains(pe::IMAGE_SCN_LNK_COMDAT) {
                 comdat_count += 1;
             }
 
@@ -162,7 +160,7 @@ impl<'a> LinkGraph<'a> {
             self.node_count += 1;
 
             self.cache.insert_section(section.index(), section_node);
-            if flags.contains(ImageScn::CNT_CODE) {
+            if flags.contains(pe::IMAGE_SCN_CNT_CODE) {
                 self.cache
                     .insert_code_section(section.index(), section_node);
             }
@@ -176,11 +174,10 @@ impl<'a> LinkGraph<'a> {
             let symbol_name = symbol.name()?;
             let coff_symbol = symbol.coff_symbol();
 
-            let graph_symbol = SymbolNode::try_from_symbol::<C>(
+            let graph_symbol = SymbolNode::from_symbol::<C>(
                 SymbolName::new(symbol_name, self.machine == pe::IMAGE_FILE_MACHINE_I386),
                 coff_symbol,
-            )
-            .with_context(|| format!("symbol '{}' at index {}", symbol_name, symbol.index()))?;
+            );
 
             let graph_symbol = if symbol.is_global() {
                 *self
@@ -212,14 +209,14 @@ impl<'a> LinkGraph<'a> {
                             self.arena.sections.alloc(
                                 SectionNode::new(
                                     "COMMON data",
-                                    (ImageScn::CNT_UNINITIALIZED_DATA
-                                        | ImageScn::MEM_READ
-                                        | ImageScn::MEM_WRITE)
-                                        .with_align(P2Align::new(match self.machine {
-                                            pe::IMAGE_FILE_MACHINE_AMD64 => 8,
-                                            pe::IMAGE_FILE_MACHINE_I386 => 4,
-                                            o => unreachable!("attempt to create P2Align using unsupported machine {o:#x}"),
-                                        })),
+                                    (pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA
+                                        | pe::IMAGE_SCN_MEM_READ
+                                        | pe::IMAGE_SCN_MEM_WRITE)
+                                        .with_align(match self.machine {
+                                            pe::IMAGE_FILE_MACHINE_AMD64 => pe::IMAGE_SCN_ALIGN_8BYTES,
+                                            pe::IMAGE_FILE_MACHINE_I386 => pe::IMAGE_SCN_ALIGN_4BYTES,
+                                            o => unreachable!("attempt to create alignment flags using unsupported machine {o}"),
+                                        }),
                                     SectionNodeData::Uninitialized(0),
                                     0,
                                     self.root_coff,
@@ -382,9 +379,6 @@ impl<'a> LinkGraph<'a> {
                 })?;
 
             let weak_search = weak_aux.weak_search_type.get(object::LittleEndian);
-            let weak_search = WeakDefaultSearch::try_from(weak_search).with_context(|| {
-                format!("symbol '{}' at index {symbol_idx}", graph_symbol.name())
-            })?;
 
             let default_edge = self.arena.weaks.alloc(Edge::new(
                 graph_symbol,
@@ -509,9 +503,9 @@ impl<'a> LinkGraph<'a> {
 
         if import.machine != self.machine {
             bail!(
-                "invalid architecture '{:?}', expected '{:?}'",
+                "invalid machine '{}', expected '{}'",
                 import.machine,
-                display_machine(self.machine),
+                self.machine
             );
         }
 
@@ -715,11 +709,7 @@ impl<'a> LinkGraph<'a> {
             idx_val += 1;
 
             section_flags.clear();
-            bitflags::parser::to_writer(
-                &section.characteristics().without_align(),
-                &mut section_flags,
-            )
-            .unwrap();
+            let _ = write!(section_flags, "{}", section.flags());
 
             writeln!(
                 w,
@@ -727,7 +717,7 @@ impl<'a> LinkGraph<'a> {
                 name = section.name(),
                 coff_name = section.coff().path().display().file_names(),
                 size = section.data().len(),
-                align = section.alignment(),
+                align = P2Align::from(section.flags()).value(),
                 checksum = section.checksum(),
                 flags = section_flags,
             )?;
