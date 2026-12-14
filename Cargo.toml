@@ -37,7 +37,7 @@ thiserror = "2.0.11"
 typed-arena = "2.0.2"
 
 [dependencies.object]
-version = "0.39.0"
+version = "0.41.1"
 default-features = false
 features = ["read_core", "write_core", "archive", "coff"]
 
